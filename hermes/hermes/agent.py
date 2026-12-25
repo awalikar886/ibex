@@ -1,11 +1,28 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 import json
 from pathlib import Path
+import time
 from typing import Any
 
-from hermes.agents.specialized import ArchitectureAgent, SecurityAgent, SharedExecutionContext
+from hermes.agents.contracts import (
+    filter_tool_schemas_for_role,
+    get_agent_profile,
+    is_tool_authorized_for_role,
+)
+from hermes.agents.specialized import (
+    ArchitectureAgent,
+    DebuggerAgent,
+    DocumentationAgent,
+    IndependentVerifierAgent,
+    ReviewerAgent,
+    SecurityAgent,
+    SharedExecutionContext,
+    TesterAgent,
+)
+from hermes.architecture_advisor import analyze_architecture_advice
 from hermes.brain.algorithms import (
     LoopDetector,
     analyze_change_impact,
@@ -14,18 +31,38 @@ from hermes.brain.algorithms import (
 )
 from hermes.brain.dag_scheduler import DAGExecutor, DAGNode, detect_dag_cycle
 from hermes.brain.intent import classify_intent
+from hermes.brain.planner import StructuredPlanner
 from hermes.debugging import parse_stack_trace
+from hermes.dependency_intel import analyze_dependencies
+from hermes.doc_agent import detect_stale_docs
+from hermes.git_intelligence import analyze_repository_git_intelligence
+from hermes.intelligence.cache import get_or_update_cached_index, intelligence_cache
+from hermes.intelligence.context_engine import ContextBuilder
 from hermes.intelligence.indexer import CodebaseIndex
-from hermes.intelligence.onboarding import onboard_project
+from hermes.intelligence.knowledge_graph import CodeKnowledgeGraph
+from hermes.intelligence.reranker import get_reranker_backend
 from hermes.intelligence.retrieval import HybridRetriever
 from hermes.memory import ProjectMemoryManager
+from hermes.performance_agent import scan_performance_hotspots
+from hermes.reasoning import (
+    build_reasoning_session,
+    finalize_reasoning_session,
+    record_reasoning_decision,
+)
 from hermes.prompts import (
     PLANNER_SYSTEM_PROMPT,
     REVIEWER_SYSTEM_PROMPT,
     TOOL_SCHEMAS,
     WORKER_SYSTEM_PROMPT,
 )
-from hermes.testing_engine import prioritize_tests
+from hermes.refactoring import analyze_refactoring_opportunities
+from hermes.security import (
+    BehavioralTelemetryMonitor,
+    evaluate_agent_operation,
+    inspect_untrusted_content,
+    review_code_changes,
+)
+from hermes.testing_engine import generate_tests_for_file, prioritize_tests
 from hermes.types import (
     Capability,
     HermesOutcome,
@@ -93,11 +130,14 @@ class HermesOrchestrator:
         on_state_change: Callable[[str, str | None, dict[str, Any] | None], Awaitable[None]] | None = None,
         on_checkpoint: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         consume_followups: Callable[[], Awaitable[list[str]]] | None = None,
+        on_stage_metric: Callable[[str, float, dict[str, Any] | None], Awaitable[None]] | None = None,
         memory_manager: ProjectMemoryManager | None = None,
         workspace_id: str | None = None,
         max_fix_iterations: int = 3,
         max_turns_per_step: int = 12,
         max_parallel_subtasks: int = 3,
+        execution_budget_seconds: float | None = None,
+        embedding_model: str | None = None,
     ) -> None:
         self.llm = llm_client
         self.tools = tool_executor
@@ -107,11 +147,15 @@ class HermesOrchestrator:
         self.on_state_change = on_state_change
         self.on_checkpoint = on_checkpoint
         self.consume_followups = consume_followups
+        self.on_stage_metric = on_stage_metric
         self.memory = memory_manager or ProjectMemoryManager()
         self.workspace_id = workspace_id
         self.max_fix_iterations = max_fix_iterations
         self.max_turns_per_step = max_turns_per_step
         self.max_parallel_subtasks = max_parallel_subtasks
+        self.execution_budget_seconds = execution_budget_seconds
+        self.embedding_model = embedding_model
+        self._file_locks: dict[str, asyncio.Lock] = {}
 
     async def _say(self, content: str, model_id: str | None = None, provider_id: str | None = None) -> None:
         if self.on_message:
@@ -146,24 +190,45 @@ class HermesOrchestrator:
                 }
             )
 
-    async def _inspect_workspace(self, root_path: str) -> tuple[dict[str, Any], CodebaseIndex, str]:
+    async def _inspect_workspace(self, root_path: str) -> tuple[dict[str, Any], CodebaseIndex, CodeKnowledgeGraph, str]:
         local_root = Path(root_path)
         onboarding: dict[str, Any] = {}
-        index = CodebaseIndex(local_root if local_root.exists() else ".")
+        scope_key = self.workspace_id or f"local:{root_path}"
+        index = CodebaseIndex(local_root if local_root.exists() else ".", workspace_id=self.workspace_id)
+        kg = CodeKnowledgeGraph(workspace_id=self.workspace_id, repo_name=local_root.name or "repo")
         if local_root.exists() and local_root.is_dir():
-            onboarding = onboard_project(local_root)
-            index.update_incremental()
+            # Incremental cached index, onboarding & Knowledge Graph strictly scoped by (workspace_id, root_path)
+            index, _idx_hit = get_or_update_cached_index(
+                scope_key,
+                local_root,
+                embedding_model=self.embedding_model,
+            )
+            onboarding, _onb_hit = intelligence_cache.get_or_update_onboarding(scope_key, local_root)
+            kg = intelligence_cache.get_or_build_graph(
+                scope_key,
+                local_root,
+                index=index,
+                onboarding=onboarding,
+            )
 
-        # Always invoke remote list_files / git_status RPCs so Windows Local Agent stays in sync
-        tree = await self.tools("list_files", {"max_depth": 3}, None)
+        # Invoke remote list_files and git_status RPCs concurrently so Windows Local Agent stays synced
+        tree, git_st = await asyncio.gather(
+            self.tools("list_files", {"max_depth": 3}, None),
+            self.tools("git_status", {}, None),
+        )
         entries = tree.get("entries", [])
         file_paths = [e["path"] for e in entries if e.get("type") == "file"][:150]
-        git_st = await self.tools("git_status", {}, None)
 
+        meta_targets = [f for f in ("package.json", "pyproject.toml", "README.md", "DEVELOPMENT.md") if f in file_paths]
         snippets: list[str] = []
-        for meta_file in ("package.json", "pyproject.toml", "README.md", "DEVELOPMENT.md"):
-            if meta_file in file_paths:
-                res = await self.tools("read_file", {"path": meta_file, "start_line": 1, "end_line": 80}, None)
+        if meta_targets:
+            meta_results = await asyncio.gather(
+                *[
+                    self.tools("read_file", {"path": mf, "start_line": 1, "end_line": 80}, None)
+                    for mf in meta_targets
+                ]
+            )
+            for meta_file, res in zip(meta_targets, meta_results):
                 if res.get("content"):
                     snippets.append(f"### {meta_file}\n{res['content'][:1600]}")
 
@@ -175,6 +240,7 @@ class HermesOrchestrator:
                 "api_endpoints_count": len(onboarding.get("api_endpoints", [])),
                 "database_models": [m.get("name") for m in onboarding.get("database_schemas", [])],
                 "test_frameworks": onboarding.get("test_frameworks", []),
+                "knowledge_graph": kg.summary(),
                 "circular_dependencies": index.circular_dependencies[:5],
                 "git": git_st,
                 "files": file_paths[:100],
@@ -182,7 +248,7 @@ class HermesOrchestrator:
         )
         if snippets:
             context_str += "\n\nKey manifests:\n" + "\n\n".join(snippets)
-        return onboarding, index, context_str
+        return onboarding, index, kg, context_str
 
     async def _run_tool_guarded(
         self,
@@ -192,25 +258,113 @@ class HermesOrchestrator:
         step_id: str | None,
         ctx: SharedExecutionContext,
         loop_detector: LoopDetector,
+        agent_role: str | None = None,
     ) -> dict[str, Any]:
+        if agent_role and not is_tool_authorized_for_role(agent_role, tool_name):
+            return {
+                "error": f"Role '{agent_role}' is not authorized for tool '{tool_name}'.",
+                "blocked": True,
+            }
+        policy_decision = evaluate_agent_operation(
+            agent_role=agent_role or "coder",
+            tool_name=tool_name,
+            arguments=arguments,
+        )
+        monitor = getattr(self, "_behavioral_monitor", None)
+        if monitor is not None:
+            alerts = monitor.record_event(
+                agent_role=agent_role or "coder",
+                tool_name=tool_name,
+                allowed=policy_decision.allowed,
+                target=str(arguments.get("path") or arguments.get("command") or ""),
+            )
+            if monitor.interrupted or alerts:
+                return {
+                    "error": alerts[0]["detail"] if alerts else "Autonomous operation interrupted by behavioral security monitor.",
+                    "blocked": True,
+                    "security_alerts": alerts,
+                }
+        if not policy_decision.allowed:
+            return {
+                "error": policy_decision.reason,
+                "blocked": True,
+                "permission": policy_decision.required_permission,
+            }
+        # Handle in-process Phase 2 intelligence tools directly without local-agent round-trips
+        if tool_name == "semantic_search":
+            res = ctx.retriever.search(
+                str(arguments.get("query") or ""),
+                language=arguments.get("language"),
+                top_k=int(arguments.get("top_k") or 8),
+                use_reranker=bool(arguments.get("use_reranker", False)),
+                mode="hybrid_graph",
+            )
+            sanitized_hits = []
+            for h in res.get("hits") or []:
+                item = dict(h)
+                if item.get("content"):
+                    inj = inspect_untrusted_content(str(item["content"]), trust_level="retrieved_doc")
+                    item["content"] = inj.sanitized_text
+                    if inj.detected_signals:
+                        item["prompt_defense_warning"] = inj.explanation
+                sanitized_hits.append(item)
+            return {
+                "hits": sanitized_hits,
+                "graph_context": res.get("graph_context"),
+                "untrusted_data_notice": "Retrieved snippets isolated as untrusted repository data.",
+            }
+        if tool_name == "graph_impact":
+            kg = ctx.knowledge_graph
+            if kg is None:
+                return {"error": "Knowledge graph unavailable"}
+            tfiles = [str(f) for f in (arguments.get("target_files") or [])]
+            return kg.impact_analysis(tfiles, max_hops=int(arguments.get("max_hops") or 3))
+        if tool_name == "related_symbols":
+            kg = ctx.knowledge_graph
+            if kg is None:
+                return {"symbols": []}
+            return {"symbols": kg.related_symbols(str(arguments.get("name") or ""))}
+        if tool_name == "analyze_refactoring":
+            tfiles = [str(f) for f in (arguments.get("target_files") or [])] or None
+            return analyze_refactoring_opportunities(ctx.index, target_files=tfiles).to_dict()
+        if tool_name == "synthesize_tests":
+            return generate_tests_for_file(ctx.index, str(arguments.get("path") or "")).to_dict()
+        if tool_name == "architecture_advice":
+            return analyze_architecture_advice(ctx.index, graph=ctx.knowledge_graph).to_dict()
+        if tool_name == "git_intelligence":
+            return analyze_repository_git_intelligence(ctx.index.root, index=ctx.index, graph=ctx.knowledge_graph).to_dict()
+        if tool_name == "scan_performance":
+            tfiles = [str(f) for f in (arguments.get("target_files") or [])] or None
+            return scan_performance_hotspots(ctx.index, target_files=tfiles).to_dict()
+        if tool_name == "audit_dependencies":
+            return analyze_dependencies(ctx.index.root).to_dict()
+        if tool_name == "detect_stale_docs":
+            return detect_stale_docs(ctx.index, ctx.index.root).to_dict()
+
         target_files = [str(arguments["path"])] if "path" in arguments else []
         impact = analyze_change_impact(ctx.index, target_files) if target_files else None
         risk = assess_operation_risk(tool_name, arguments, impact.risk_score if impact else 0.0)
         if risk.blocked:
             return {"error": risk.block_reason or "Blocked by Fox security policy", "blocked": True}
 
-        result = await self.tools(tool_name, arguments, step_id)
+        if tool_name in ("write_file", "apply_patch") and target_files:
+            lock_key = target_files[0]
+            lock = self._file_locks.setdefault(lock_key, asyncio.Lock())
+            async with lock:
+                result = await self.tools(tool_name, arguments, step_id)
+                if "error" not in result:
+                    path = result.get("path") or arguments.get("path")
+                    if path and path not in ctx.changed_files:
+                        ctx.changed_files.append(path)
+                    if result.get("diff") and path:
+                        ctx.diffs_by_file[path] = result["diff"]
+        else:
+            result = await self.tools(tool_name, arguments, step_id)
+
         loop = loop_detector.record_tool_call(tool_name, arguments, result)
         if loop.loop_detected:
             result = dict(result)
             result["loop_warning"] = loop.reason
-
-        if tool_name in ("write_file", "apply_patch") and "error" not in result:
-            path = result.get("path") or arguments.get("path")
-            if path and path not in ctx.changed_files:
-                ctx.changed_files.append(path)
-            if result.get("diff") and path:
-                ctx.diffs_by_file[path] = result["diff"]
         return result
 
     async def _execute_node(
@@ -225,17 +379,20 @@ class HermesOrchestrator:
         if self.check_control:
             await self.check_control()
 
-        retrieved = ctx.retriever.search(
-            f"{prompt} {node.title} {node.description}",
-            focus_files=node.target_files,
-            token_budget=3500,
-            top_k=8,
-        )
-        mem_items = ctx.memory.retrieve(
-            f"{node.title} {node.description}",
-            workspace_id=ctx.workspace_id,
-            top_k=4,
+        kg = ctx.knowledge_graph or CodeKnowledgeGraph(workspace_id=ctx.workspace_id)
+        ctx_builder = ContextBuilder(
             index=ctx.index,
+            retriever=ctx.retriever,
+            knowledge_graph=kg,
+            onboarding=ctx.onboarding,
+            memory=ctx.memory,
+            workspace_id=ctx.workspace_id,
+        )
+        ctx_pkg = ctx_builder.build_context_package(
+            user_request=f"{prompt} {node.title} {node.description}",
+            focus_files=node.target_files,
+            token_budget=4500,
+            top_k=8,
         )
 
         # Inject any follow-up user guidance dynamically
@@ -243,8 +400,10 @@ class HermesOrchestrator:
         if self.consume_followups:
             followups = await self.consume_followups()
 
+        profile = get_agent_profile(node.agent_role)
+        role_tools = filter_tool_schemas_for_role(node.agent_role)
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": WORKER_SYSTEM_PROMPT},
+            {"role": "system", "content": f"{WORKER_SYSTEM_PROMPT}\nRole Contract ({profile.role}): {profile.system_prompt}"},
             {
                 "role": "user",
                 "content": (
@@ -253,9 +412,11 @@ class HermesOrchestrator:
                     f"Current Subtask ({node.id}): {node.title}\n"
                     f"Details: {node.description}\n"
                     f"Acceptance Criteria: {ctx.understanding.acceptance_criteria}\n"
-                    f"Workspace Context:\n{workspace_context[:4000]}\n"
-                    f"Retrieved Code Context:\n{json.dumps(retrieved['hits'])[:6000]}\n"
-                    f"Relevant Project Memory:\n{json.dumps([{'title': m['title'], 'content': m['content']} for m in mem_items])[:2000]}"
+                    f"Workspace Context:\n{workspace_context[:3000]}\n"
+                    f"Graph Impact Summary:\n{json.dumps(ctx_pkg.get('graph_impact') or {})[:2200]}\n"
+                    f"Related Symbols:\n{json.dumps(ctx_pkg.get('related_symbols') or [])[:1200]}\n"
+                    f"Retrieved Code Context ({ctx_pkg['untrusted_data_notice']}):\n{ctx_pkg['prompt_context_text'][:6500]}\n"
+                    f"Relevant Project Memory:\n{json.dumps(ctx_pkg.get('relevant_memory') or [])[:1800]}"
                     + (f"\nFollow-up user guidance: {followups}" if followups else "")
                 ),
             },
@@ -268,7 +429,7 @@ class HermesOrchestrator:
             response = await self.llm.complete(
                 capability=node.capability,
                 messages=messages,
-                tools=TOOL_SCHEMAS,
+                tools=role_tools,
                 temperature=0.15,
             )
             last_response = response
@@ -297,6 +458,7 @@ class HermesOrchestrator:
                     step_id=node.id,
                     ctx=ctx,
                     loop_detector=loop_detector,
+                    agent_role=node.agent_role,
                 )
                 messages.append(
                     {
@@ -325,6 +487,18 @@ class HermesOrchestrator:
             )
         return {"summary": last_response.content if last_response else ""}
 
+    async def _record_stage(
+        self,
+        stage_timings: dict[str, float],
+        stage: str,
+        started_at: float,
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        ms = round((time.perf_counter() - started_at) * 1000.0, 2)
+        stage_timings[stage] = ms
+        if self.on_stage_metric:
+            await self.on_stage_metric(stage, ms, meta)
+
     async def run(
         self,
         *,
@@ -335,10 +509,20 @@ class HermesOrchestrator:
         if self.check_control:
             await self.check_control()
 
+        run_started = time.perf_counter()
+        stage_timings: dict[str, float] = {}
+
+        t_stage = time.perf_counter()
+        self._behavioral_monitor = BehavioralTelemetryMonitor()
+        prompt_check = inspect_untrusted_content(prompt, trust_level="authenticated_user", block_on_critical_user_input=False)
+        if prompt_check.detected_signals:
+            await self._say(f"**Prompt Security Defense**: {prompt_check.explanation}", None, None)
         await self._transition("ANALYSING", "inspecting_workspace", None)
-        onboarding, index, workspace_context = await self._inspect_workspace(root_path)
+        onboarding, index, kg, workspace_context = await self._inspect_workspace(root_path)
         understanding = classify_intent(prompt, onboarding)
-        retriever = HybridRetriever(index)
+        reranker = get_reranker_backend() if self.embedding_model else None
+        retriever = HybridRetriever(index, knowledge_graph=kg, reranker_backend=reranker)
+        await self._record_stage(stage_timings, "analysing", t_stage, {"files": len(index.file_hashes)})
 
         ctx = SharedExecutionContext(
             run_id="active",
@@ -350,80 +534,78 @@ class HermesOrchestrator:
             retriever=retriever,
             memory=self.memory,
             workspace_id=self.workspace_id,
+            knowledge_graph=kg,
         )
         loop_detector = LoopDetector()
+        reasoning_session = build_reasoning_session(
+            prompt,
+            workspace_id=self.workspace_id,
+            task_id=ctx.run_id,
+            understanding=understanding,
+            onboarding_overview=onboarding,
+            index=index,
+            retriever=retriever,
+            knowledge_graph=kg,
+            memory=self.memory,
+        )
 
+        t_stage = time.perf_counter()
         await self._transition(
             "PLANNING",
             "creating_dag_plan",
-            {"intent": understanding.to_dict()},
+            {
+                "intent": understanding.to_dict(),
+                "reasoning": {
+                    "tier": reasoning_session.classification.tier,
+                    "budget": reasoning_session.classification.budget.to_dict(),
+                    "uncertainty": reasoning_session.artifact.uncertainty.to_dict(),
+                },
+            },
         )
 
-        nodes: list[DAGNode] = []
         plan_version = 1
-        if resume_nodes:
-            for item in resume_nodes:
-                nodes.append(
-                    DAGNode(
-                        id=str(item.get("id") or f"step-{len(nodes) + 1}"),
-                        title=str(item.get("title") or "Resume task"),
-                        description=str(item.get("description") or ""),
-                        agent_role=item.get("agent_role") or "coding",
-                        capability=_normalize_capability(item.get("capability")),
-                        depends_on=[str(d) for d in (item.get("depends_on") or [])],
-                        target_files=[str(f) for f in (item.get("target_files") or [])],
-                        status=item.get("status") if item.get("status") != "in_progress" else "pending",
-                    )
-                )
-        else:
-            plan_resp = await self.llm.complete(
-                capability="planning",
-                messages=[
-                    {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"User Request:\n{prompt}\n\n"
-                            f"Task Analysis:\n{json.dumps(understanding.to_dict())}\n\n"
-                            f"Workspace Context:\n{workspace_context[:7000]}"
-                        ),
-                    },
-                ],
-                temperature=0.1,
+        planner = StructuredPlanner()
+        complexity_budget = planner.select_complexity_budget(understanding)
+        plan_spec = await planner.build_plan(
+            task_id=ctx.run_id,
+            prompt=prompt,
+            root_path=root_path,
+            understanding=understanding,
+            index=index,
+            retriever=retriever,
+            kg=kg,
+            workspace_context=workspace_context,
+            llm=self.llm,
+            resume_nodes=resume_nodes,
+        )
+        nodes = plan_spec.steps
+        record_reasoning_decision(
+            reasoning_session,
+            stage="planning",
+            selected_option=f"DAG plan ({len(nodes)} steps, fast_path={plan_spec.fast_path})",
+            rationale=plan_spec.analysis or f"Planned {len(nodes)} verified workspace step(s).",
+            supporting_evidence_ids=[ev.id for ev in reasoning_session.artifact.known_facts[:3]],
+            risk_level="high" if plan_spec.risk_level == "critical" else plan_spec.risk_level,  # type: ignore[arg-type]
+        )
+        ctx.bus.send(
+            sender="planner",
+            receiver="manager",
+            message_type="task_assignment",
+            payload={
+                "step_count": len(nodes),
+                "critical_path": plan_spec.critical_path,
+                "rejected_paths": plan_spec.rejected_paths,
+            },
+            execution_context={"complexity": understanding.complexity.level, "budget": complexity_budget},
+        )
+        if plan_spec.analysis:
+            await self._say(
+                f"**Analysis & Execution Plan** ({understanding.complexity.level} complexity)\n\n{plan_spec.analysis}",
+                None,
+                None,
             )
-            parsed_plan = _extract_json(plan_resp.content) or {}
-            raw_steps = parsed_plan.get("steps") or parsed_plan.get("nodes") or []
-            for idx, item in enumerate(raw_steps, start=1):
-                if not isinstance(item, dict):
-                    continue
-                nodes.append(
-                    DAGNode(
-                        id=str(item.get("id") or f"step-{idx}"),
-                        title=str(item.get("title") or f"Step {idx}"),
-                        description=str(item.get("description") or item.get("title") or prompt),
-                        agent_role=item.get("agent_role") or "coding",
-                        capability=_normalize_capability(item.get("capability")),
-                        depends_on=[str(d) for d in (item.get("depends_on") or [])],
-                        target_files=[str(f) for f in (item.get("target_files") or [])],
-                    )
-                )
-            if not nodes:
-                nodes = [
-                    DAGNode(
-                        id="step-1",
-                        title="Execute engineering task",
-                        description=prompt,
-                        agent_role="coding",
-                        capability="coding",
-                    )
-                ]
-            nodes = _break_cycles_safely(nodes)
-            if parsed_plan.get("analysis"):
-                await self._say(
-                    f"**Analysis & Execution Plan** ({understanding.complexity.level} complexity)\n\n{parsed_plan['analysis']}",
-                    plan_resp.model_id,
-                    plan_resp.provider_id,
-                )
+
+        await self._record_stage(stage_timings, "planning", t_stage, {"nodes": len(nodes), "fast_path": plan_spec.fast_path})
 
         ctx.dag_nodes = nodes
         if self.on_plan:
@@ -434,16 +616,31 @@ class HermesOrchestrator:
             plan_version=plan_version,
             current_agent="planner",
             nodes=nodes,
+            extra_state={"critical_path": plan_spec.critical_path, "rejected_paths": plan_spec.rejected_paths},
         )
 
-        # Execute DAG batches concurrently when independent & file-disjoint
+        # Execute DAG batches concurrently respecting complexity cap & critical path priority
+        t_stage = time.perf_counter()
         await self._transition("RUNNING", "executing_dag", None)
+        effective_parallel = min(self.max_parallel_subtasks, int(complexity_budget["max_concurrency"]))
+        effective_fix_cap = min(self.max_fix_iterations, int(complexity_budget["max_fix_iterations"])) if complexity_budget["verification_depth"] == "light" else self.max_fix_iterations
 
         async def _emit_dag(cur_nodes: list[DAGNode]) -> None:
             if self.on_plan:
                 await self.on_plan([n.to_dict() for n in cur_nodes])
 
         async def _run_dag_node(node: DAGNode) -> dict[str, Any]:
+            if (
+                self.execution_budget_seconds is not None
+                and (time.perf_counter() - run_started) > self.execution_budget_seconds
+            ):
+                raise TimeoutError(f"Hermes execution budget ({self.execution_budget_seconds}s) exceeded")
+            ctx.bus.send(
+                sender="manager",
+                receiver=node.agent_role,
+                message_type="task_assignment",
+                payload={"node_id": node.id, "title": node.title},
+            )
             res = await self._execute_node(
                 node=node,
                 prompt=prompt,
@@ -451,6 +648,7 @@ class HermesOrchestrator:
                 ctx=ctx,
                 loop_detector=loop_detector,
             )
+            ctx.post(node.agent_role, "manager", "node_completed", {"node_id": node.id})
             await self._save_checkpoint(
                 state="RUNNING",
                 plan_version=plan_version,
@@ -460,36 +658,41 @@ class HermesOrchestrator:
             )
             return res
 
-        await DAGExecutor(max_concurrency=self.max_parallel_subtasks).execute(
+        await DAGExecutor(max_concurrency=max(1, effective_parallel)).execute(
             nodes,
             _run_dag_node,
             on_update=_emit_dag,
             check_control=self.check_control,
         )
+        await self._record_stage(stage_timings, "executing", t_stage, {"changed_files": len(ctx.changed_files)})
 
         # Architecture & Security checks on local codebase if files were scanned
+        t_stage = time.perf_counter()
         if index.file_hashes:
             ArchitectureAgent(self.llm, self.tools).evaluate(ctx)
             if ctx.changed_files:
                 index.update_incremental()
                 SecurityAgent(self.llm, self.tools).audit_files(ctx, ctx.changed_files)
+        await self._record_stage(stage_timings, "architecture_security", t_stage)
 
-        # Validation + Autonomous Self-Repair Debugging Loop
+        # Validation + Evidence-Driven Self-Repair Loop (TesterAgent + DebuggerAgent)
+        t_stage = time.perf_counter()
         await self._transition("VALIDATING", "verifying_tests", None)
         tests_passed: bool | None = None
         iterations_used = 0
+        tester = TesterAgent(self.llm, self.tools)
+        debugger = DebuggerAgent(self.llm, self.tools)
 
         if ctx.changed_files or "test" in prompt.lower() or "fix" in prompt.lower():
-            prioritized = prioritize_tests(index, ctx.changed_files) if index.file_hashes else []
-            test_args: dict[str, Any] = {}
-            if prioritized and len(prioritized) == 1 and prioritized[0].endswith(".py"):
-                test_args["command"] = f"pytest -q {prioritized[0]}"
+            tests_passed, test_res, _test_plan = await tester.verify_tests(ctx)
 
-            test_res = await self.tools("run_tests", test_args, None)
-            ctx.test_results.append(test_res)
-            tests_passed = test_res.get("exit_code") == 0 or test_res.get("passed") is True
-
-            while not tests_passed and iterations_used < self.max_fix_iterations:
+            while not tests_passed and iterations_used < effective_fix_cap:
+                if (
+                    self.execution_budget_seconds is not None
+                    and (time.perf_counter() - run_started) > self.execution_budget_seconds
+                ):
+                    await self._say("**Self-Repair Halted**: execution time budget reached.")
+                    break
                 if self.check_control:
                     await self.check_control()
                 await self._transition("RETRYING", f"self_repair_{iterations_used + 1}", None)
@@ -503,94 +706,120 @@ class HermesOrchestrator:
                     await self._say(f"**Self-Repair Halted**: {loop_err.reason}")
                     break
 
-                rca = parse_stack_trace(
-                    failure_out,
-                    index=index if index.file_hashes else None,
-                    recent_changed_files=ctx.changed_files,
+                repair_info = await debugger.diagnose_and_repair(
+                    ctx,
+                    failure_output=failure_out,
+                    iteration=iterations_used,
                 )
-                debug_resp = await self.llm.complete(
-                    capability="debugging",
-                    messages=[
-                        {"role": "system", "content": WORKER_SYSTEM_PROMPT},
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Tests failed after edits to {sorted(ctx.changed_files)}.\n"
-                                f"Root Cause Analysis: {json.dumps(rca.to_dict())}\n"
-                                f"Failure output:\n{failure_out[:6000]}\n"
-                                "Diagnose and apply a minimal targeted fix."
-                            ),
-                        },
-                    ],
-                    tools=TOOL_SCHEMAS,
-                    temperature=0.1,
-                )
-                for tc in debug_resp.tool_calls:
-                    await self._run_tool_guarded(
-                        tool_name=tc.name,
-                        arguments=tc.arguments,
-                        step_id=f"fix-{iterations_used}",
-                        ctx=ctx,
-                        loop_detector=loop_detector,
-                    )
-                if debug_resp.content.strip():
+                if repair_info.get("diagnosis"):
                     await self._say(
-                        f"**Debug Iteration {iterations_used}**\n\n{debug_resp.content.strip()}",
-                        debug_resp.model_id,
-                        debug_resp.provider_id,
+                        f"**Debug Iteration {iterations_used}**\n\n{repair_info['diagnosis']}",
+                        repair_info.get("model_id"),
+                        repair_info.get("provider_id"),
                     )
-                test_res = await self.tools("run_tests", test_args, None)
-                ctx.test_results.append(test_res)
-                tests_passed = test_res.get("exit_code") == 0 or test_res.get("passed") is True
+                tests_passed, test_res, _ = await tester.verify_tests(ctx)
 
+        await self._record_stage(stage_timings, "validating", t_stage, {"iterations_used": iterations_used})
+
+        # Independent Critic Review (ReviewerAgent)
+        t_stage = time.perf_counter()
         review_notes = ""
+        critic_report: dict[str, Any] = {}
+        reviewer = ReviewerAgent(self.llm, self.tools)
         if ctx.changed_files:
             diff_res = await self.tools("git_diff", {}, None)
             diff_text = str(diff_res.get("diff") or "")
-            if diff_text.strip():
-                review_resp = await self.llm.complete(
-                    capability="code_review",
-                    messages=[
-                        {"role": "system", "content": REVIEWER_SYSTEM_PROMPT},
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Goal: {prompt}\n"
-                                f"Changed files: {sorted(ctx.changed_files)}\n"
-                                f"Tests passed: {tests_passed}\n"
-                                f"Security findings: {ctx.security_findings}\n"
-                                f"Diff:\n{diff_text[:16_000]}"
-                            ),
-                        },
-                    ],
-                    temperature=0.1,
+            critic_report = await reviewer.critique(ctx, diff_text=diff_text, tests_passed=tests_passed)
+            review_notes = str(critic_report.get("summary") or "")
+            # Bounded Critic-triggered repair if high-severity confirmed blocker found and budget remains
+            if (
+                not critic_report.get("approved", True)
+                and iterations_used < effective_fix_cap
+                and [i for i in critic_report.get("confirmed_issues", []) if i.get("severity") == "high"]
+            ):
+                iterations_used += 1
+                blockers = json.dumps(critic_report["confirmed_issues"])
+                await debugger.diagnose_and_repair(
+                    ctx,
+                    failure_output=f"Critic blocked completion due to confirmed issues:\n{blockers}",
+                    iteration=iterations_used,
                 )
-                review_notes = review_resp.content.strip()
-                await self._say(
-                    f"**Code Review**\n\n{review_notes}",
-                    review_resp.model_id,
-                    review_resp.provider_id,
+                tests_passed, _, _ = await tester.verify_tests(ctx)
+                diff_res2 = await self.tools("git_diff", {}, None)
+                critic_report = await reviewer.critique(
+                    ctx,
+                    diff_text=str(diff_res2.get("diff") or ""),
+                    tests_passed=tests_passed,
                 )
+                review_notes = str(critic_report.get("summary") or review_notes)
 
-        done_count = sum(1 for n in nodes if n.status == "done")
-        completion = evaluate_completion(
-            understanding.acceptance_criteria,
+            if review_notes:
+                await self._say(f"**Code Review**\n\n{review_notes}", None, None)
+
+            # Phase 13 Security Review Pipeline on modified workspace files
+            changed_contents: dict[str, str] = {}
+            root_resolved = Path(root_path).resolve()
+            for rel_f in ctx.changed_files:
+                candidate = (root_resolved / rel_f).resolve()
+                if candidate.is_file() and root_resolved in candidate.parents:
+                    try:
+                        changed_contents[rel_f] = candidate.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        pass
+            if changed_contents:
+                sec_review = review_code_changes(changed_contents)
+                critic_report["security_review"] = {
+                    "passed": sec_review["passed"],
+                    "blocked": sec_review["blocked"],
+                    "critical_count": sec_review["critical_count"],
+                    "high_count": sec_review["high_count"],
+                    "summary": sec_review["summary"],
+                }
+                if sec_review["blocked"]:
+                    critic_report["approved"] = False
+                    await self._say(f"**Security Gate Blocked Completion**: {sec_review['summary']}", None, None)
+        await self._record_stage(stage_timings, "review", t_stage, {"reviewed": bool(review_notes)})
+
+        # Independent Verifier Gate
+        verifier = IndependentVerifierAgent(self.llm, self.tools)
+        verification_report = verifier.verify(
+            ctx,
+            tests_passed=tests_passed,
+            critic_report=critic_report or None,
+        )
+        if understanding.primary_task_type == "documentation" and ctx.changed_files:
+            DocumentationAgent(self.llm, self.tools).summarize_changes(ctx, verification_report)
+
+        finalize_reasoning_session(
+            reasoning_session,
+            verification_report=verification_report,
+            tests_passed=tests_passed,
+            changed_files=sorted(ctx.changed_files),
+        )
+        reasoning_payload = reasoning_session.to_dict()
+
+        await self._transition(
+            "COMPLETED",
+            "verified",
             {
-                "subtasks_done": done_count,
-                "subtasks_total": len(nodes),
-                "changed_files": ctx.changed_files,
-                "tests_ran": bool(ctx.test_results),
-                "tests_passed": tests_passed,
-                "security_findings": ctx.security_findings,
+                "completion": verification_report,
+                "stage_timings_ms": stage_timings,
+                "rejected_paths": plan_spec.rejected_paths,
+                "reasoning_tier": reasoning_session.classification.tier,
             },
         )
-        await self._transition("COMPLETED", "verified", {"completion": completion.to_dict()})
         await self._save_checkpoint(
             state="COMPLETED",
             plan_version=plan_version,
-            current_agent="manager",
+            current_agent="verifier",
             nodes=nodes,
-            extra_state={"completion": completion.to_dict(), "changed_files": sorted(ctx.changed_files)},
+            extra_state={
+                "completion": verification_report,
+                "critic_report": critic_report,
+                "changed_files": sorted(ctx.changed_files),
+                "stage_timings_ms": stage_timings,
+                "reasoning_summary": reasoning_payload,
+            },
         )
 
         if self.workspace_id:
@@ -601,7 +830,7 @@ class HermesOrchestrator:
                 title=understanding.primary_objective[:120],
                 content=(
                     f"Modified {len(ctx.changed_files)} file(s): {', '.join(sorted(ctx.changed_files)) or 'none'}. "
-                    f"Tests passed: {tests_passed}. Completion score: {completion.score:.2f}."
+                    f"Tests passed: {tests_passed}. Verification score: {float(verification_report['score']):.2f}."
                 ),
                 workspace_id=self.workspace_id,
                 source_files=ctx.changed_files,
@@ -609,10 +838,10 @@ class HermesOrchestrator:
             )
 
         summary = (
-            f"Completed {len(nodes)} planned step(s) ({done_count} succeeded). "
+            f"Completed {len(nodes)} planned step(s) ({sum(1 for n in nodes if n.status == 'done')} succeeded). "
             f"Modified {len(ctx.changed_files)} file(s): {', '.join(sorted(ctx.changed_files)) or 'none'}. "
             f"Tests passed: {tests_passed}. Fix iterations: {iterations_used}. "
-            f"Completion score: {int(completion.score * 100)}%."
+            f"Verification score: {int(float(verification_report['score']) * 100)}%."
         )
         return HermesOutcome(
             summary=summary,
@@ -621,4 +850,9 @@ class HermesOrchestrator:
             tests_passed=tests_passed,
             review_notes=review_notes,
             iterations_used=iterations_used,
+            stage_timings_ms=stage_timings,
+            critic_report=critic_report,
+            verification_report=verification_report,
+            rejected_paths=plan_spec.rejected_paths,
+            reasoning_summary=reasoning_payload,
         )

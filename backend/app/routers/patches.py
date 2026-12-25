@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +14,7 @@ from app.routers.workspaces import resolve_workspace_and_agent
 from app.services.agent_gateway import agent_gateway
 from app.services.event_bus import event_bus
 from hermes.patching import validate_syntax
+from hermes.security import review_code_changes
 
 router = APIRouter(prefix="/ide", tags=["patches"])
 
@@ -55,6 +56,8 @@ def _serialize_patch_set(row: StagedPatchSet) -> dict[str, Any]:
 @router.get("/workspaces/{workspace_id}/patches")
 async def list_workspace_patches(
     workspace_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
@@ -71,6 +74,8 @@ async def list_workspace_patches(
             select(StagedPatchSet)
             .where(StagedPatchSet.workspace_id == workspace_id)
             .order_by(StagedPatchSet.created_at.desc())
+            .offset(offset)
+            .limit(limit)
         )
     ).all()
     return [_serialize_patch_set(r) for r in rows]
@@ -117,12 +122,19 @@ async def stage_patch_set(
         additions = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))
         deletions = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))
         syntax_ok, syntax_err = validate_syntax(rel, item.proposed_content)
+        sec_res = review_code_changes({rel: item.proposed_content})
         sensitive = any(m in rel.lower() for m in (".env", "package.json", "pyproject.toml", "schema.prisma"))
-        risk = "high" if sensitive else "medium"
-        if risk == "high":
-            highest_risk = "high"
-        elif highest_risk == "low":
-            highest_risk = "medium"
+        if sec_res["critical_count"] > 0:
+            risk = "critical"
+            highest_risk = "critical"
+        elif sensitive or sec_res["high_count"] > 0:
+            risk = "high"
+            if highest_risk != "critical":
+                highest_risk = "high"
+        else:
+            risk = "medium"
+            if highest_risk == "low":
+                highest_risk = "medium"
 
         staged_items.append(
             {
@@ -138,6 +150,7 @@ async def stage_patch_set(
                 "risk_level": risk,
                 "syntax_valid": syntax_ok,
                 "validation_error": syntax_err,
+                "security_review": sec_res,
                 "status": "pending",
             }
         )

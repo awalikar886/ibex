@@ -36,7 +36,9 @@ import { CodeEditor, type OpenEditorTab } from "@/components/ide/code-editor";
 import { DiffViewer } from "@/components/ide/diff-viewer";
 import { FileExplorer } from "@/components/ide/file-explorer";
 import { FolderBrowserDialog } from "@/components/ide/folder-browser-dialog";
+import { InfrastructurePanel } from "@/components/ide/infrastructure-panel";
 import { PatchesPanel } from "@/components/ide/patches-panel";
+import { SecurityCenterPanel } from "@/components/ide/security-center-panel";
 import { Panel } from "@/components/ide/studio-ui";
 import { TerminalPanel } from "@/components/ide/terminal-panel";
 import { Badge } from "@/components/ui/badge";
@@ -92,6 +94,7 @@ export function IdeWorkbench({
   const [runsByWorkspace, setRunsByWorkspace] = useState<Record<string, AgentRunInfo[]>>({});
   const [activeRun, setActiveRun] = useState<AgentRunInfo | null>(null);
   const [messages, setMessages] = useState<RunMessageItem[]>([]);
+  const [streamingDelta, setStreamingDelta] = useState("");
   const [plan, setPlan] = useState<PlanStepItem[]>([]);
   const [tools, setTools] = useState<ToolActivityItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
@@ -220,6 +223,14 @@ export function IdeWorkbench({
             ? {
                 ...prev,
                 status: String(ev.status || prev.status),
+                state_machine_state:
+                  typeof ev.state_machine_state === "string"
+                    ? ev.state_machine_state
+                    : prev.state_machine_state,
+                progress_percent:
+                  typeof ev.progress_percent === "number"
+                    ? ev.progress_percent
+                    : prev.progress_percent,
                 summary: typeof ev.summary === "string" ? ev.summary : prev.summary,
                 error_message:
                   typeof ev.error_message === "string" ? ev.error_message : prev.error_message,
@@ -227,11 +238,15 @@ export function IdeWorkbench({
             : prev,
         );
         if (activeWsId && ["completed", "failed", "stopped"].includes(String(ev.status))) {
+          setStreamingDelta("");
           void loadWorkspaceData(activeWsId);
         }
+      } else if (ev.type === "token_delta" && typeof ev.delta === "string") {
+        setStreamingDelta((prev) => prev + String(ev.delta));
       } else if (ev.type === "plan_updated" && Array.isArray(ev.plan)) {
         setPlan(ev.plan as PlanStepItem[]);
       } else if (ev.type === "message" && ev.message) {
+        setStreamingDelta("");
         const m = ev.message as RunMessageItem;
         setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
       } else if ((ev.type === "tool_started" || ev.type === "tool_completed" || ev.type === "tool_failed" || ev.type === "tool_updated") && ev.tool) {
@@ -532,6 +547,9 @@ export function IdeWorkbench({
                     <Link href="/agents">Windows Local Agent</Link>
                   </DropdownMenuItem>
                   <DropdownMenuItem asChild>
+                    <Link href="/performance">Performance Monitor</Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
                     <Link href="/settings">Settings</Link>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -689,6 +707,11 @@ export function IdeWorkbench({
                       </Badge>
                     </div>
                     <p className="text-muted-foreground">{app.description}</p>
+                    {app.operation_hash && (
+                      <div className="font-mono text-[10px] text-muted-foreground">
+                        Operation lock: {app.operation_hash.slice(0, 16)}…
+                      </div>
+                    )}
                     <pre className="max-h-28 overflow-auto rounded-lg bg-background/80 p-2 font-mono text-[11px]">
                       {JSON.stringify(app.payload_json, null, 2)}
                     </pre>
@@ -700,7 +723,11 @@ export function IdeWorkbench({
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ decision: "approved" }),
-                          }).then(() => activeRun && loadRunTimeline(activeRun.id))
+                          })
+                            .then(async (res) => {
+                              if (!res.ok) toast.error("Failed to approve operation");
+                            })
+                            .finally(() => activeRun && loadRunTimeline(activeRun.id))
                         }
                         className="h-7 gap-1 bg-emerald-600 text-xs text-white hover:bg-emerald-700"
                       >
@@ -715,12 +742,28 @@ export function IdeWorkbench({
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ decision: "rejected" }),
-                          }).then(() => activeRun && loadRunTimeline(activeRun.id))
+                          })
+                            .then(async (res) => {
+                              if (!res.ok) toast.error("Failed to reject operation");
+                            })
+                            .finally(() => activeRun && loadRunTimeline(activeRun.id))
                         }
                         className="h-7 gap-1 text-xs text-destructive"
                       >
                         <X className="size-3" />
                         Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          void fetch(`/api/ide/approvals/${app.id}/cancel`, { method: "POST" }).finally(
+                            () => activeRun && loadRunTimeline(activeRun.id),
+                          )
+                        }
+                        className="h-7 text-xs text-muted-foreground"
+                      >
+                        Cancel
                       </Button>
                     </div>
                   </div>
@@ -773,6 +816,17 @@ export function IdeWorkbench({
                           <p className="whitespace-pre-wrap">{msg.content}</p>
                         </div>
                       ))
+                    )}
+
+                    {streamingDelta && (
+                      <div className="space-y-1.5 py-1 text-sm leading-relaxed opacity-90">
+                        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                          <span className="font-semibold uppercase tracking-wide text-brand">
+                            Hermes Streaming…
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-wrap">{streamingDelta}</p>
+                      </div>
                     )}
 
                     {activeRun?.summary && (
@@ -945,6 +999,14 @@ export function IdeWorkbench({
                         <Brain className="size-3.5" />
                         Browser &amp; Mem
                       </TabsTrigger>
+                      <TabsTrigger value="security" className="h-7 gap-1 px-2 text-xs data-[state=active]:bg-background">
+                        <ShieldCheck className="size-3.5" />
+                        Security
+                      </TabsTrigger>
+                      <TabsTrigger value="infra" className="h-7 gap-1 px-2 text-xs data-[state=active]:bg-background">
+                        <Wrench className="size-3.5" />
+                        Infra
+                      </TabsTrigger>
                     </TabsList>
                     <button
                       type="button"
@@ -1011,6 +1073,14 @@ export function IdeWorkbench({
 
                   <TabsContent value="browser" className="mt-0 min-h-0 flex-1 overflow-hidden">
                     <BrowserAndMemoryPanel workspaceId={activeWsId} />
+                  </TabsContent>
+
+                  <TabsContent value="security" className="mt-0 min-h-0 flex-1 overflow-hidden">
+                    <SecurityCenterPanel workspaceId={activeWsId} />
+                  </TabsContent>
+
+                  <TabsContent value="infra" className="mt-0 min-h-0 flex-1 overflow-hidden">
+                    <InfrastructurePanel workspaceId={activeWsId} />
                   </TabsContent>
                 </Tabs>
               </Panel>

@@ -5,7 +5,10 @@ import { useRouter } from "next/navigation";
 import { LogOut, ShieldCheck, SunMoon, User as UserIcon } from "lucide-react";
 
 import { AppShell } from "@/components/app/app-shell";
+import { ExtensionRegistryPanel } from "@/components/app/extension-registry-panel";
+import { OrgWorkspaceManager } from "@/components/app/org-workspace-manager";
 import { PageLoading } from "@/components/app/page-state";
+import { PreferencesPanel } from "@/components/app/preferences-panel";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { signOut, useSession } from "@/lib/auth-client";
@@ -77,6 +80,12 @@ export default function SettingsPage() {
               </div>
             </div>
           </section>
+
+          <OrgWorkspaceManager />
+
+          <PreferencesPanel />
+
+          <ExtensionRegistryPanel />
 
           <div className="pt-2">
             <Button variant="outline" onClick={() => void handleSignOut()} className="gap-2 text-destructive hover:text-destructive">

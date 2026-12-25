@@ -31,6 +31,10 @@ class LLMResponse:
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    ttft_ms: float | None = None
+    total_ms: float | None = None
+    tokens_per_sec: float | None = None
+    routing_explanation: str | None = None
 
 
 @dataclass
@@ -59,6 +63,11 @@ class HermesOutcome:
     tests_passed: bool | None
     review_notes: str
     iterations_used: int
+    stage_timings_ms: dict[str, float] = field(default_factory=dict)
+    critic_report: dict[str, Any] = field(default_factory=dict)
+    verification_report: dict[str, Any] = field(default_factory=dict)
+    rejected_paths: list[str] = field(default_factory=list)
+    reasoning_summary: dict[str, Any] = field(default_factory=dict)
 
 
 class LLMClientProtocol(Protocol):

@@ -248,22 +248,33 @@ def classify_intent(
         if "browser_test" not in tools:
             tools.append("browser_test")
 
-    affected_est = max(1, min(15, req_count + multi_domain))
-    dep_depth = min(5, 1 + multi_domain // 2 + (1 if req_count > 4 else 0))
-    expected_steps = max(2, min(10, req_count + (1 if "testing" in ranked or "coding" in primary else 0)))
+    affected_est = max(1, min(15, req_count + multi_domain - (1 if multi_domain <= 2 else 0)))
+    dep_depth = min(5, 1 + (multi_domain // 2) + (1 if req_count > 3 else 0))
+    expected_steps = max(1, min(10, req_count + (1 if "testing" in ranked or "coding" in primary else 0)))
 
+    # Rule-based weighted complexity signal combining requirements, domains, depth, tools, & security
     comp_score = min(
         1.0,
-        0.15
-        + 0.08 * min(req_count, 6)
-        + 0.10 * min(multi_domain, 4)
+        0.08
+        + 0.07 * min(req_count, 6)
+        + 0.09 * min(multi_domain, 4)
+        + 0.04 * max(0, dep_depth - 1)
+        + 0.02 * min(6, len(tools))
         + (0.12 if sec_implications else 0.0),
     )
-    if comp_score >= 0.78:
+    is_read_only_simple = (
+        primary in ("project_research", "documentation")
+        and req_count == 1
+        and not any(w in lower for w in ("write", "edit", "modify", "fix", "create", "implement", "refactor", "test", "build", "update", "delete", "rbac", "password reset"))
+    )
+    if is_read_only_simple and not sec_implications:
+        comp_score = min(comp_score, 0.25)
+
+    if comp_score >= 0.72:
         level: Literal["low", "medium", "high", "critical"] = "critical"
-    elif comp_score >= 0.55:
+    elif comp_score >= 0.48:
         level = "high"
-    elif comp_score >= 0.32:
+    elif comp_score >= 0.28:
         level = "medium"
     else:
         level = "low"

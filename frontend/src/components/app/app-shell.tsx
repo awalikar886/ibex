@@ -4,14 +4,18 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bell,
   Bot,
   Cpu,
+  Gauge,
   History,
   Laptop,
   LogOut,
   Plus,
   Search,
+  Server,
   Settings,
+  ShieldCheck,
   TerminalSquare,
   User as UserIcon,
 } from "lucide-react";
@@ -30,7 +34,7 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { signOut, useSession } from "@/lib/auth-client";
-import type { AgentRunInfo } from "@/lib/ide-types";
+import type { AgentRunInfo, PlatformNotificationInfo } from "@/lib/ide-types";
 import { cn } from "@/lib/utils";
 
 type NavItem = {
@@ -45,6 +49,9 @@ const NAV: NavItem[] = [
   { href: "/runs", label: "Run History", icon: History, match: (p) => p.startsWith("/runs") },
   { href: "/providers", label: "Free Providers", icon: Cpu, match: (p) => p.startsWith("/providers") },
   { href: "/agents", label: "Windows Agent", icon: Laptop, match: (p) => p.startsWith("/agents") },
+  { href: "/performance", label: "Performance", icon: Gauge, match: (p) => p.startsWith("/performance") },
+  { href: "/security", label: "Security", icon: ShieldCheck, match: (p) => p.startsWith("/security") },
+  { href: "/infra", label: "Infrastructure", icon: Server, match: (p) => p.startsWith("/infra") },
   { href: "/settings", label: "Settings", icon: Settings, match: (p) => p.startsWith("/settings") },
 ];
 
@@ -59,8 +66,24 @@ export function AppShell({
   const pathname = usePathname() ?? "/";
   const router = useRouter();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<PlatformNotificationInfo[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   const user = session?.user;
+
+  useEffect(() => {
+    if (!user) return;
+    void fetch("/api/ide/notifications", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { unread_count?: number; notifications?: PlatformNotificationInfo[] } | null) => {
+        if (data?.notifications) {
+          setNotifications(data.notifications);
+          setUnreadCount(data.unread_count ?? 0);
+        }
+      })
+      .catch(() => {});
+  }, [user]);
   useAppTheme(Boolean(user));
 
   // Keep the IDE workbench wide by compacting the sidebar on /ide or signed-in /
@@ -155,6 +178,25 @@ export function AppShell({
           </button>
 
           <div className="mt-auto flex w-full flex-col gap-2 pb-3">
+            <button
+              type="button"
+              onClick={() => setNotifOpen((o) => !o)}
+              aria-label="Notification Center"
+              className={cn(
+                "flex h-8 w-full items-center gap-2 rounded-lg border border-sidebar-border bg-background text-xs text-muted-foreground hover:text-foreground",
+                compact ? "justify-center px-0" : "justify-between px-2.5",
+              )}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Bell className="size-3.5" />
+                {!compact && <span>Notifications</span>}
+              </span>
+              {unreadCount > 0 && (
+                <span className="rounded-full bg-brand px-1.5 text-[10px] font-semibold text-brand-foreground">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
             <div className={cn("flex items-center", compact ? "justify-center" : "justify-between px-1")}>
               {!compact && <span className="text-xs text-muted-foreground">Appearance</span>}
               <ThemeToggle tooltipSide={compact ? "right" : "top"} />
@@ -254,6 +296,45 @@ export function AppShell({
       )}
 
       {user && <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />}
+      {user && notifOpen && (
+        <Dialog open={notifOpen} onOpenChange={setNotifOpen}>
+          <DialogContent className="max-w-md">
+            <DialogTitle className="text-sm font-semibold">Activity &amp; Approval Notifications</DialogTitle>
+            <div className="max-h-72 space-y-1.5 overflow-y-auto text-xs">
+              {notifications.length === 0 ? (
+                <p className="py-6 text-center text-muted-foreground">No pending notifications.</p>
+              ) : (
+                notifications.slice(0, 12).map((n) => (
+                  <div key={n.id} className="flex items-center justify-between gap-2 rounded-lg border p-2">
+                    <div>
+                      <div className="font-medium">{n.title}</div>
+                      <div className="text-[10px] text-muted-foreground">
+                        {n.severity} · {n.event_type}
+                      </div>
+                    </div>
+                    {!n.read && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void fetch(`/api/ide/notifications/${n.id}/read`, { method: "POST" }).then((r) => {
+                            if (r.ok) {
+                              setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+                              setUnreadCount((c) => Math.max(0, c - 1));
+                            }
+                          });
+                        }}
+                        className="rounded border px-2 py-0.5 text-[10px] hover:bg-accent"
+                      >
+                        Mark read
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

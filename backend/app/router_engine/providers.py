@@ -1,12 +1,44 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 import json
+import time
 from typing import Any
+from weakref import WeakKeyDictionary
 import httpx
 
 from app.router_engine.free_policy import assert_model_is_verified_free
 from app.router_engine.registry import FreeModelSpec
 from hermes.types import LLMResponse, ToolCallRequest
+
+StreamCallback = Callable[[str], Awaitable[None]]
+
+# Keep-alive connection pool per active asyncio event loop so TCP/TLS sockets are reused
+# across LLM calls in production without breaking isolated pytest event loops.
+_HTTP_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+
+
+def get_http_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _HTTP_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(45.0, connect=10.0),
+            limits=httpx.Limits(max_keepalive_connections=32, max_connections=64),
+        )
+        _HTTP_CLIENTS[loop] = client
+    return client
+
+
+async def close_http_clients() -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    client = _HTTP_CLIENTS.pop(loop, None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 class ProviderRateLimitError(RuntimeError):
@@ -21,6 +53,18 @@ class ProviderPermanentError(RuntimeError):
     """Raised on non-retryable auth/config/malformed-request 4xx errors."""
 
 
+def _raise_for_status(spec: FreeModelSpec, status_code: int, body_text: str, label: str = "") -> None:
+    prefix = f"{spec.id}{(' ' + label) if label else ''}"
+    if status_code == 429:
+        raise ProviderRateLimitError(f"{prefix} hit free-tier rate limit (HTTP 429)")
+    if status_code >= 500:
+        raise ProviderTransientError(f"{prefix} upstream error HTTP {status_code}")
+    if status_code in (400, 401, 403, 404):
+        raise ProviderPermanentError(f"{prefix} non-retryable HTTP {status_code}: {body_text[:300]}")
+    if status_code >= 400:
+        raise ProviderTransientError(f"{prefix} rejected request (HTTP {status_code}): {body_text[:300]}")
+
+
 async def _openai_compatible_chat(
     *,
     base_url: str,
@@ -30,6 +74,8 @@ async def _openai_compatible_chat(
     tools: list[dict[str, Any]] | None,
     temperature: float,
     extra_headers: dict[str, str] | None = None,
+    stream_callback: StreamCallback | None = None,
+    timeout_seconds: float | None = None,
 ) -> LLMResponse:
     assert_model_is_verified_free(spec)
     headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -38,6 +84,7 @@ async def _openai_compatible_chat(
     if extra_headers:
         headers.update(extra_headers)
 
+    use_stream = stream_callback is not None and not tools
     payload: dict[str, Any] = {
         "model": spec.upstream_model,
         "messages": messages,
@@ -45,23 +92,81 @@ async def _openai_compatible_chat(
     }
     if tools and "tool_calling" in spec.capabilities:
         payload["tools"] = tools
+    if use_stream:
+        payload["stream"] = True
 
     url = f"{base_url.rstrip('/')}/chat/completions"
+    client = get_http_client()
+    req_timeout = httpx.Timeout(timeout_seconds, connect=10.0) if timeout_seconds else None
+    started = time.perf_counter()
+
+    if use_stream and stream_callback is not None:
+        chunks: list[str] = []
+        first_token_at: float | None = None
+        prompt_tokens = 0
+        completion_tokens = 0
+        try:
+            kwargs: dict[str, Any] = {"headers": headers, "json": payload}
+            if req_timeout is not None:
+                kwargs["timeout"] = req_timeout
+            async with client.stream("POST", url, **kwargs) as resp:
+                if resp.status_code >= 400:
+                    body = (await resp.aread()).decode("utf-8", errors="ignore")
+                    _raise_for_status(spec, resp.status_code, body)
+                async for raw_line in resp.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    usage = event.get("usage") or {}
+                    if usage:
+                        prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
+                        completion_tokens = int(usage.get("completion_tokens") or completion_tokens)
+                    delta = ((event.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
+                    if delta:
+                        if first_token_at is None:
+                            first_token_at = time.perf_counter()
+                        chunks.append(delta)
+                        await stream_callback(delta)
+        except httpx.HTTPError as exc:
+            raise ProviderTransientError(f"{spec.id} network/timeout error: {exc}") from exc
+
+        total_ms = (time.perf_counter() - started) * 1000.0
+        content = "".join(chunks)
+        ttft_ms = ((first_token_at - started) * 1000.0) if first_token_at is not None else total_ms
+        if completion_tokens == 0 and content:
+            completion_tokens = max(1, len(content) // 4)
+        tps = (completion_tokens / (total_ms / 1000.0)) if total_ms > 0 and completion_tokens > 0 else 0.0
+        return LLMResponse(
+            content=content,
+            model_id=spec.id,
+            provider_id=spec.provider_id,
+            tool_calls=[],
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            ttft_ms=round(ttft_ms, 2),
+            total_ms=round(total_ms, 2),
+            tokens_per_sec=round(tps, 2),
+        )
+
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(35.0, connect=10.0)) as client:
-            resp = await client.post(url, headers=headers, json=payload)
+        kwargs = {"headers": headers, "json": payload}
+        if req_timeout is not None:
+            kwargs["timeout"] = req_timeout
+        resp = await client.post(url, **kwargs)
     except httpx.HTTPError as exc:
         raise ProviderTransientError(f"{spec.id} network/timeout error: {exc}") from exc
 
-    if resp.status_code == 429:
-        raise ProviderRateLimitError(f"{spec.id} hit free-tier rate limit (HTTP 429)")
-    if resp.status_code >= 500:
-        raise ProviderTransientError(f"{spec.id} upstream error HTTP {resp.status_code}")
-    if resp.status_code in (400, 401, 403, 404):
-        raise ProviderPermanentError(f"{spec.id} non-retryable HTTP {resp.status_code}: {resp.text[:300]}")
     if resp.status_code >= 400:
-        raise ProviderTransientError(f"{spec.id} rejected request (HTTP {resp.status_code}): {resp.text[:300]}")
+        _raise_for_status(spec, resp.status_code, resp.text)
 
+    total_ms = (time.perf_counter() - started) * 1000.0
     data = resp.json()
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
@@ -84,13 +189,18 @@ async def _openai_compatible_chat(
         )
 
     usage = data.get("usage") or {}
+    completion_tokens = int(usage.get("completion_tokens") or 0)
+    tps = (completion_tokens / (total_ms / 1000.0)) if total_ms > 0 and completion_tokens > 0 else 0.0
     return LLMResponse(
         content=content,
         model_id=spec.id,
         provider_id=spec.provider_id,
         tool_calls=parsed_tools,
         prompt_tokens=int(usage.get("prompt_tokens") or 0),
-        completion_tokens=int(usage.get("completion_tokens") or 0),
+        completion_tokens=completion_tokens,
+        ttft_ms=round(total_ms, 2),
+        total_ms=round(total_ms, 2),
+        tokens_per_sec=round(tps, 2),
     )
 
 
@@ -102,6 +212,8 @@ async def _gemini_free_chat(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
     temperature: float,
+    stream_callback: StreamCallback | None = None,
+    timeout_seconds: float | None = None,
 ) -> LLMResponse:
     assert_model_is_verified_free(spec)
     system_parts: list[str] = []
@@ -144,26 +256,84 @@ async def _gemini_free_chat(
             decls.append(decl)
         body["tools"] = [{"functionDeclarations": decls}]
 
+    client = get_http_client()
+    req_timeout = httpx.Timeout(timeout_seconds, connect=10.0) if timeout_seconds else None
+    use_stream = stream_callback is not None and not tools
+    started = time.perf_counter()
+
+    if use_stream and stream_callback is not None:
+        url = f"{base_url.rstrip('/')}/models/{spec.upstream_model}:streamGenerateContent"
+        text_chunks: list[str] = []
+        first_token_at: float | None = None
+        prompt_tokens = 0
+        completion_tokens = 0
+        try:
+            kwargs: dict[str, Any] = {"params": {"key": api_key, "alt": "sse"}, "json": body}
+            if req_timeout is not None:
+                kwargs["timeout"] = req_timeout
+            async with client.stream("POST", url, **kwargs) as resp:
+                if resp.status_code >= 400:
+                    raw_body = (await resp.aread()).decode("utf-8", errors="ignore")
+                    _raise_for_status(spec, resp.status_code, raw_body, label="Gemini")
+                async for raw_line in resp.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    try:
+                        event = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    usage = event.get("usageMetadata") or {}
+                    if usage:
+                        prompt_tokens = int(usage.get("promptTokenCount") or prompt_tokens)
+                        completion_tokens = int(usage.get("candidatesTokenCount") or completion_tokens)
+                    cand = (event.get("candidates") or [{}])[0]
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        chunk_txt = part.get("text")
+                        if chunk_txt:
+                            if first_token_at is None:
+                                first_token_at = time.perf_counter()
+                            text_chunks.append(chunk_txt)
+                            await stream_callback(chunk_txt)
+        except httpx.HTTPError as exc:
+            raise ProviderTransientError(f"{spec.id} Gemini network/timeout error: {exc}") from exc
+
+        total_ms = (time.perf_counter() - started) * 1000.0
+        content = "".join(text_chunks)
+        ttft_ms = ((first_token_at - started) * 1000.0) if first_token_at is not None else total_ms
+        if completion_tokens == 0 and content:
+            completion_tokens = max(1, len(content) // 4)
+        tps = (completion_tokens / (total_ms / 1000.0)) if total_ms > 0 and completion_tokens > 0 else 0.0
+        return LLMResponse(
+            content=content,
+            model_id=spec.id,
+            provider_id=spec.provider_id,
+            tool_calls=[],
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            ttft_ms=round(ttft_ms, 2),
+            total_ms=round(total_ms, 2),
+            tokens_per_sec=round(tps, 2),
+        )
+
     url = f"{base_url.rstrip('/')}/models/{spec.upstream_model}:generateContent"
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(35.0, connect=10.0)) as client:
-            resp = await client.post(url, params={"key": api_key}, json=body)
+        kwargs = {"params": {"key": api_key}, "json": body}
+        if req_timeout is not None:
+            kwargs["timeout"] = req_timeout
+        resp = await client.post(url, **kwargs)
     except httpx.HTTPError as exc:
         raise ProviderTransientError(f"{spec.id} Gemini network/timeout error: {exc}") from exc
 
-    if resp.status_code == 429:
-        raise ProviderRateLimitError(f"{spec.id} hit Gemini free tier limit (HTTP 429)")
-    if resp.status_code >= 500:
-        raise ProviderTransientError(f"{spec.id} Gemini upstream HTTP {resp.status_code}")
-    if resp.status_code in (400, 401, 403, 404):
-        raise ProviderPermanentError(f"{spec.id} non-retryable HTTP {resp.status_code}: {resp.text[:300]}")
     if resp.status_code >= 400:
-        raise ProviderTransientError(f"{spec.id} rejected request (HTTP {resp.status_code}): {resp.text[:300]}")
+        _raise_for_status(spec, resp.status_code, resp.text, label="Gemini")
 
+    total_ms = (time.perf_counter() - started) * 1000.0
     data = resp.json()
     cand = (data.get("candidates") or [{}])[0]
     parts = (cand.get("content") or {}).get("parts") or []
-    text_chunks: list[str] = []
+    text_chunks = []
     tool_calls: list[ToolCallRequest] = []
     for part in parts:
         if "text" in part:
@@ -178,13 +348,18 @@ async def _gemini_free_chat(
                 )
             )
     usage = data.get("usageMetadata") or {}
+    completion_tokens = int(usage.get("candidatesTokenCount") or 0)
+    tps = (completion_tokens / (total_ms / 1000.0)) if total_ms > 0 and completion_tokens > 0 else 0.0
     return LLMResponse(
         content="\n".join(text_chunks),
         model_id=spec.id,
         provider_id=spec.provider_id,
         tool_calls=tool_calls,
         prompt_tokens=int(usage.get("promptTokenCount") or 0),
-        completion_tokens=int(usage.get("candidatesTokenCount") or 0),
+        completion_tokens=completion_tokens,
+        ttft_ms=round(total_ms, 2),
+        total_ms=round(total_ms, 2),
+        tokens_per_sec=round(tps, 2),
     )
 
 
@@ -196,6 +371,8 @@ async def _cloudflare_free_chat(
     spec: FreeModelSpec,
     messages: list[dict[str, Any]],
     temperature: float,
+    stream_callback: StreamCallback | None = None,
+    timeout_seconds: float | None = None,
 ) -> LLMResponse:
     assert_model_is_verified_free(spec)
     url = f"{base_url.rstrip('/')}/accounts/{account_id}/ai/v1/chat/completions"
@@ -206,6 +383,8 @@ async def _cloudflare_free_chat(
         messages=messages,
         tools=None,
         temperature=temperature,
+        stream_callback=stream_callback,
+        timeout_seconds=timeout_seconds,
     )
 
 
@@ -216,6 +395,8 @@ async def _ollama_local_chat(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
     temperature: float,
+    stream_callback: StreamCallback | None = None,
+    timeout_seconds: float | None = None,
 ) -> LLMResponse:
     assert_model_is_verified_free(spec)
     return await _openai_compatible_chat(
@@ -225,6 +406,8 @@ async def _ollama_local_chat(
         messages=messages,
         tools=tools,
         temperature=temperature,
+        stream_callback=stream_callback,
+        timeout_seconds=timeout_seconds,
     )
 
 
@@ -237,6 +420,8 @@ async def invoke_free_provider(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
     temperature: float,
+    stream_callback: StreamCallback | None = None,
+    timeout_seconds: float | None = None,
 ) -> LLMResponse:
     assert_model_is_verified_free(spec)
 
@@ -250,6 +435,8 @@ async def invoke_free_provider(
             messages=messages,
             tools=tools,
             temperature=temperature,
+            stream_callback=stream_callback,
+            timeout_seconds=timeout_seconds,
         )
 
     if spec.provider_id == "cloudflare":
@@ -262,6 +449,8 @@ async def invoke_free_provider(
             spec=spec,
             messages=messages,
             temperature=temperature,
+            stream_callback=stream_callback,
+            timeout_seconds=timeout_seconds,
         )
 
     if spec.provider_id == "ollama":
@@ -271,6 +460,8 @@ async def invoke_free_provider(
             messages=messages,
             tools=tools,
             temperature=temperature,
+            stream_callback=stream_callback,
+            timeout_seconds=timeout_seconds,
         )
 
     extra_headers = None
@@ -288,4 +479,6 @@ async def invoke_free_provider(
         tools=tools,
         temperature=temperature,
         extra_headers=extra_headers,
+        stream_callback=stream_callback,
+        timeout_seconds=timeout_seconds,
     )

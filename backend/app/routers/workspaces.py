@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.security import AuthenticatedCaller, require_caller
 from app.db import get_db
-from app.models import IdeWorkspace, LocalAgentDevice
+from app.models import IdeWorkspace, LocalAgentDevice, Team
 from app.schemas.ide import (
     FileWriteIn,
     SearchCodeIn,
@@ -16,6 +16,12 @@ from app.schemas.ide import (
     WorkspaceOut,
 )
 from app.services.agent_gateway import agent_gateway
+from app.services.tenancy import (
+    WRITE_CAPABLE_ROLES,
+    list_accessible_workspaces,
+    require_org_role,
+    resolve_workspace_for_caller,
+)
 
 router = APIRouter(prefix="/ide/workspaces", tags=["workspaces"])
 
@@ -30,6 +36,8 @@ def _serialize_workspace(ws: IdeWorkspace) -> WorkspaceOut:
         id=ws.id,
         name=ws.name,
         root_path=ws.root_path,
+        organization_id=getattr(ws, "organization_id", None),
+        team_id=getattr(ws, "team_id", None),
         agent_id=ws.agent_id,
         agent_status="online" if agent_gateway.is_online(ws.agent_id) else "offline",
         is_active=ws.is_active,
@@ -43,15 +51,15 @@ async def resolve_workspace_and_agent(
     workspace_id: str,
     user_id: str,
     db: AsyncSession,
+    *,
+    require_write: bool = False,
 ) -> tuple[IdeWorkspace, str]:
-    ws = await db.scalar(
-        select(IdeWorkspace).where(
-            IdeWorkspace.id == workspace_id,
-            IdeWorkspace.user_id == user_id,
-        )
+    ws = await resolve_workspace_for_caller(
+        workspace_id,
+        AuthenticatedCaller(user_id=user_id),
+        db,
+        require_write=require_write,
     )
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace not found")
 
     agent_id = ws.agent_id
     if not agent_id or not agent_gateway.is_online(agent_id):
@@ -73,13 +81,7 @@ async def list_workspaces(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> list[WorkspaceOut]:
-    rows = (
-        await db.scalars(
-            select(IdeWorkspace)
-            .where(IdeWorkspace.user_id == caller.user_id)
-            .order_by(IdeWorkspace.updated_at.desc())
-        )
-    ).all()
+    rows = await list_accessible_workspaces(caller, db)
     return [_serialize_workspace(row) for row in rows]
 
 
@@ -89,6 +91,14 @@ async def create_workspace(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> WorkspaceOut:
+    if body.organization_id:
+        await require_org_role(body.organization_id, caller.user_id, db, WRITE_CAPABLE_ROLES)
+        if body.team_id:
+            team = await db.scalar(
+                select(Team).where(Team.id == body.team_id, Team.organization_id == body.organization_id)
+            )
+            if not team:
+                raise HTTPException(status_code=404, detail="Team not found in organization")
     agent_id = body.agent_id
     if agent_id:
         agent = await db.scalar(
@@ -126,7 +136,8 @@ async def create_workspace(
 
     ws = IdeWorkspace(
         user_id=caller.user_id,
-        team_id=caller.team_id,
+        organization_id=body.organization_id,
+        team_id=body.team_id or caller.team_id,
         agent_id=agent_id,
         name=body.name.strip(),
         root_path=root_path,

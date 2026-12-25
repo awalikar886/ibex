@@ -16,6 +16,9 @@ export function buildBackendAuthHeaders(
   const normalizedTeamId = teamId?.trim() || null;
   const secret = getBackendAuthSecret();
   if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("BACKEND_AUTH_SECRET is required in production to sign BFF requests.");
+    }
     return {
       "x-hermes-user-id": userId,
       ...(normalizedTeamId ? { "x-hermes-team-id": normalizedTeamId } : {}),

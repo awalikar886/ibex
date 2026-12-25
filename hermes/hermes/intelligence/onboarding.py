@@ -95,6 +95,7 @@ def scan_workspace_files(
     root_path: str | Path,
     extra_ignore: set[str] | None = None,
     max_files: int = 5000,
+    known_stats: dict[str, tuple[int, int, str, int]] | None = None,
 ) -> list[ScannedFile]:
     root = Path(root_path).resolve()
     if not root.exists() or not root.is_dir():
@@ -115,6 +116,25 @@ def scan_workspace_files(
                 st = fpath.stat()
             except OSError:
                 continue
+
+            # Fast path: skip reading/hashing file bytes if size and mtime_ns match cached stats
+            if known_stats and rel in known_stats:
+                k_size, k_mtime, k_sha, k_lines = known_stats[rel]
+                if k_size == st.st_size and k_mtime == st.st_mtime_ns and k_sha:
+                    results.append(
+                        ScannedFile(
+                            path=rel,
+                            size=st.st_size,
+                            mtime_ns=st.st_mtime_ns,
+                            sha256=k_sha,
+                            ext=ext,
+                            line_count=k_lines,
+                        )
+                    )
+                    if len(results) >= max_files:
+                        return results
+                    continue
+
             sha = ""
             lines = 0
             if st.st_size <= 512_000:

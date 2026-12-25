@@ -1,5 +1,25 @@
+from __future__ import annotations
+
 from functools import lru_cache
+import os
+import socket
+import uuid
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_INSECURE_DEV_SECRETS = {
+    "",
+    "dev-shared-hmac-secret-change-in-production",
+    "change-me-shared-hmac-secret-min-32-chars",
+    "dev-hermes-internal-secret",
+    "change-me-hermes-internal-secret",
+    "secret",
+    "changeme",
+}
+
+
+class ConfigurationSecurityError(RuntimeError):
+    """Raised on startup when mandatory production configuration is unsafe or missing."""
 
 
 class Settings(BaseSettings):
@@ -16,11 +36,17 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+asyncpg://hermes:hermes_dev_password@localhost:5432/hermes_ide"
     )
+    database_pool_size: int = 10
+    database_max_overflow: int = 20
     redis_url: str = "redis://localhost:6379/0"
 
     backend_auth_secret: str = "dev-shared-hmac-secret-change-in-production"
+    jwt_issuer: str = "ibex-control-plane"
+    jwt_audience: str = "ibex-api"
+    jwt_ttl_seconds: int = 900
     provider_encryption_key: str = ""
     frontend_origin: str = "http://localhost:3107"
+    cors_origins: str = ""
 
     hermes_service_url: str = "http://localhost:8010"
     hermes_internal_secret: str = "dev-hermes-internal-secret"
@@ -30,8 +56,69 @@ class Settings(BaseSettings):
 
     max_autonomous_fix_iterations: int = 3
     approval_timeout_seconds: int = 600
+    run_timeout_seconds: int = 900
+    run_lease_ttl_seconds: int = 60
     hmac_max_skew_seconds: int = 300
     ws_token_ttl_seconds: int = 120
+
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = 180
+    rate_limit_sensitive_per_minute: int = 40
+    log_level: str = "INFO"
+
+    worker_id: str = Field(
+        default_factory=lambda: f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+    )
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() in {"production", "prod", "staging"}
+
+    def parsed_cors_origins(self) -> list[str]:
+        origins: list[str] = []
+        raw_parts = [self.frontend_origin, *(self.cors_origins.split(",") if self.cors_origins else [])]
+        for item in raw_parts:
+            clean = item.strip().rstrip("/")
+            if clean and clean not in origins:
+                origins.append(clean)
+        if not self.is_production:
+            for dev_origin in ("http://localhost:3107", "http://127.0.0.1:3107"):
+                if dev_origin not in origins:
+                    origins.append(dev_origin)
+        return origins
+
+    def validate_runtime_security(self) -> None:
+        """Fail closed when mandatory security configuration is unsafe in production."""
+        if not self.backend_auth_secret.strip():
+            raise ConfigurationSecurityError("BACKEND_AUTH_SECRET must not be empty.")
+        if not self.is_production:
+            return
+
+        problems: list[str] = []
+        secret = self.backend_auth_secret.strip()
+        if secret in _INSECURE_DEV_SECRETS or len(secret) < 32:
+            problems.append("BACKEND_AUTH_SECRET must be a random non-default secret of at least 32 chars in production.")
+
+        if not self.provider_encryption_key.strip():
+            problems.append("PROVIDER_ENCRYPTION_KEY (Fernet key) is mandatory in production.")
+
+        if not self.hermes_embedded:
+            h_secret = self.hermes_internal_secret.strip()
+            if h_secret in _INSECURE_DEV_SECRETS or len(h_secret) < 32:
+                problems.append("HERMES_INTERNAL_SECRET must be a non-default >=32 char secret in production.")
+
+        db_lower = self.database_url.lower()
+        if "hermes_dev_password" in db_lower:
+            problems.append("DATABASE_URL uses default development password 'hermes_dev_password' in production.")
+        if db_lower.startswith("sqlite"):
+            problems.append("SQLite DATABASE_URL is not supported for production; configure PostgreSQL.")
+
+        origins = self.parsed_cors_origins()
+        if not origins or any(o == "*" for o in origins):
+            problems.append("Explicit non-wildcard FRONTEND_ORIGIN / CORS_ORIGINS must be configured in production.")
+
+        if problems:
+            raise ConfigurationSecurityError("Production security validation failed: " + " | ".join(problems))
 
 
 @lru_cache

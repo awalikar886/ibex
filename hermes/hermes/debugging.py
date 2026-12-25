@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import re
 from typing import Any
 
 from hermes.intelligence.indexer import CodebaseIndex
+from hermes.intelligence.knowledge_graph import CodeKnowledgeGraph
 
 
 @dataclass
@@ -43,6 +45,105 @@ class RootCauseAnalysis:
         }
 
 
+@dataclass
+class CandidateFix:
+    strategy: str
+    file_path: str
+    line: int
+    symbol: str
+    estimated_patch_lines: int
+    blast_radius_files: int
+    rationale: str
+    priority_score: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "strategy": self.strategy,
+            "file_path": self.file_path,
+            "line": self.line,
+            "symbol": self.symbol,
+            "estimated_patch_lines": self.estimated_patch_lines,
+            "blast_radius_files": self.blast_radius_files,
+            "rationale": self.rationale,
+            "priority_score": round(self.priority_score, 3),
+        }
+
+
+@dataclass
+class RepairAttemptRecord:
+    attempt: int
+    error_signature: str
+    error_category: str
+    target_file: str
+    patch_hash: str
+    passed: bool
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempt": self.attempt,
+            "error_signature": self.error_signature,
+            "error_category": self.error_category,
+            "target_file": self.target_file,
+            "patch_hash": self.patch_hash,
+            "passed": self.passed,
+            "note": self.note,
+        }
+
+
+class BoundedRepairTracker:
+    """Enforces bounded autonomous repair loops, detects duplicate failures, and escalates cleanly."""
+
+    def __init__(self, *, max_attempts: int = 3) -> None:
+        self.max_attempts = max(1, max_attempts)
+        self.history: list[RepairAttemptRecord] = []
+
+    @staticmethod
+    def signature_for(error_output: str) -> str:
+        lines = [ln.strip() for ln in error_output.strip().splitlines() if ln.strip()]
+        tail = "\n".join(lines[-4:])
+        normalized = re.sub(r":\d+\b", ":N", tail)
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+    def can_attempt(self, error_output: str) -> tuple[bool, str | None]:
+        if len(self.history) >= self.max_attempts:
+            return False, f"Reached repair limit ({self.max_attempts} attempts); escalate to human review."
+        sig = self.signature_for(error_output)
+        same_count = sum(1 for h in self.history if h.error_signature == sig)
+        if same_count >= 2:
+            return False, f"Repeated identical error signature ({sig}); aborting to avoid repair loop."
+        return True, None
+
+    def record(
+        self,
+        *,
+        error_output: str,
+        error_category: str,
+        target_file: str,
+        patch_text: str,
+        passed: bool,
+        note: str = "",
+    ) -> RepairAttemptRecord:
+        rec = RepairAttemptRecord(
+            attempt=len(self.history) + 1,
+            error_signature=self.signature_for(error_output),
+            error_category=error_category,
+            target_file=target_file,
+            patch_hash=hashlib.sha256(patch_text.encode("utf-8")).hexdigest()[:12],
+            passed=passed,
+            note=note,
+        )
+        self.history.append(rec)
+        return rec
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "max_attempts": self.max_attempts,
+            "attempts_used": len(self.history),
+            "history": [h.to_dict() for h in self.history],
+        }
+
+
 def _classify_error_text(lower: str) -> str:
     if "syntaxerror" in lower or "unexpected token" in lower or "parsing error" in lower:
         return "syntax"
@@ -50,7 +151,7 @@ def _classify_error_text(lower: str) -> str:
         return "import_error"
     if "typeerror" in lower or "ts2" in lower or "is not assignable to" in lower:
         return "type_error"
-    if "assertionerror" in lower or "expected" in lower and "tobe" in lower or "failed " in lower:
+    if "assertionerror" in lower or ("expected" in lower and "tobe" in lower) or "failed " in lower:
         return "assertion_failure"
     if "econnrefused" in lower or "sqlite" in lower or "psycopg" in lower or "sqlalchemy" in lower:
         return "database"
@@ -106,7 +207,6 @@ def parse_stack_trace(
     lines = [ln.strip() for ln in error_output.strip().splitlines() if ln.strip()]
     summary = lines[-1][:300] if lines else "Unknown error output"
 
-    # Rank probable cause files by presence in stack trace + recent edits + reverse dependency centrality
     file_scores: dict[str, float] = {}
     for idx_pos, frame in enumerate(frames):
         fp = frame.file_path
@@ -148,3 +248,79 @@ def parse_stack_trace(
         related_files=sorted(related)[:15],
         recommended_actions=actions,
     )
+
+
+def _code_snippet_around(index: CodebaseIndex | None, file_path: str, line: int, radius: int = 4) -> str:
+    if not index:
+        return ""
+    text = index.file_texts.get(file_path, "")
+    if not text:
+        return ""
+    lines = text.splitlines()
+    start = max(0, line - 1 - radius)
+    end = min(len(lines), line + radius)
+    return "\n".join(f"{i + 1}: {lines[i]}" for i in range(start, end))
+
+
+def diagnose_with_graph(
+    error_output: str,
+    *,
+    index: CodebaseIndex | None = None,
+    graph: CodeKnowledgeGraph | None = None,
+    recent_changed_files: list[str] | None = None,
+) -> dict[str, Any]:
+    """Phase 4 dependency-aware debugging diagnosis ranking minimal candidate fixes with GraphRAG blast radius."""
+    base = parse_stack_trace(error_output, index=index, recent_changed_files=recent_changed_files)
+    frame_contexts: list[dict[str, Any]] = []
+    candidates: list[CandidateFix] = []
+    graph_impacted: set[str] = set(base.related_files)
+
+    for fr in base.frames[:6]:
+        snippet = _code_snippet_around(index, fr.file_path, fr.line)
+        blast = len(index.reverse_edges.get(fr.file_path, ())) if index else 0
+        if graph and fr.file_path:
+            kg_impact = graph.impact_analysis([fr.file_path], max_hops=2)
+            deps = list(kg_impact.get("direct_dependents", ())) + list(kg_impact.get("inferred_dependents", ()))
+            for fp_hit in deps:
+                graph_impacted.add(fp_hit)
+            blast = max(blast, len(deps))
+
+        frame_contexts.append(
+            {
+                **fr.to_dict(),
+                "blast_radius_files": blast,
+                "snippet": snippet,
+            }
+        )
+
+        # Synthesize minimal-patch candidate fix strategy per frame
+        is_test_file = "/tests/" in fr.file_path or fr.file_path.startswith("tests/") or "test_" in fr.file_path
+        is_recent = fr.file_path in (recent_changed_files or [])
+        est_lines = 4 if base.error_category in ("import_error", "type_error", "syntax") else 8
+        strategy = (
+            "Revert or constrain invalid recent edit"
+            if is_recent and not is_test_file
+            else ("Update assertion or fixture in test after verifying contract" if is_test_file else "Add defensive guard / fix exception origin")
+        )
+        # Prefer non-test production source edits with small blast radius and recent touch
+        score = (0.45 if not is_test_file else 0.15) + (0.30 if is_recent else 0.0) + (1.0 / (1.0 + blast * 0.25 + est_lines * 0.05))
+        candidates.append(
+            CandidateFix(
+                strategy=strategy,
+                file_path=fr.file_path,
+                line=fr.line,
+                symbol=fr.symbol,
+                estimated_patch_lines=est_lines,
+                blast_radius_files=blast,
+                rationale=f"{base.error_category} in `{fr.file_path}:{fr.line}` ({'recently edited' if is_recent else 'in traceback'})",
+                priority_score=score,
+            )
+        )
+
+    candidates.sort(key=lambda c: c.priority_score, reverse=True)
+    return {
+        **base.to_dict(),
+        "frame_contexts": frame_contexts,
+        "graph_impacted_files": sorted(graph_impacted)[:25],
+        "candidate_fixes": [c.to_dict() for c in candidates[:5]],
+    }

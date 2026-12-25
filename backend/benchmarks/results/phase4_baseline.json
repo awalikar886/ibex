@@ -1,0 +1,32 @@
+{
+  "mode": "baseline",
+  "index_ms": 10.95,
+  "dag_benchmark": {
+    "node_count": 12,
+    "critical_path_len": 6,
+    "waves": 6,
+    "batches_scheduled": 6,
+    "dag_schedule_ms": 0.12
+  },
+  "test_generation": {
+    "discovered_tests": 1,
+    "plan_actions": 1,
+    "synthesized_boundary_cases": 0,
+    "duplicate_guard_active": false,
+    "latency_ms": 0.03
+  },
+  "refactoring": {
+    "smells_detected": 0,
+    "unused_imports_detected": 0,
+    "duplicates_detected": 0
+  },
+  "regression_isolation": {
+    "isolates_preexisting_from_new": false
+  },
+  "dependencies": {
+    "issues_detected": 0
+  },
+  "docs": {
+    "stale_references_detected": 0
+  }
+}

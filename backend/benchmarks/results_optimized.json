@@ -1,0 +1,160 @@
+{
+  "label": "optimized",
+  "timestamp": "2026-12-25T08:58:38.745650+00:00",
+  "rag_and_onboarding": {
+    "indexed_files": 42,
+    "indexed_chunks": 496,
+    "cold_onboarding": {
+      "count": 3,
+      "avg_ms": 45.667,
+      "p50_ms": 47.32,
+      "p95_ms": 48.756,
+      "p99_ms": 48.884,
+      "min_ms": 40.766,
+      "max_ms": 48.916
+    },
+    "cold_indexing": {
+      "count": 3,
+      "avg_ms": 409.822,
+      "p50_ms": 410.608,
+      "p95_ms": 422.346,
+      "p99_ms": 423.389,
+      "min_ms": 395.208,
+      "max_ms": 423.65
+    },
+    "warm_incremental_indexing": {
+      "count": 8,
+      "avg_ms": 67.718,
+      "p50_ms": 13.921,
+      "p95_ms": 293.617,
+      "p99_ms": 413.627,
+      "min_ms": 13.347,
+      "max_ms": 443.629
+    },
+    "retrieval_cold_or_mixed": {
+      "count": 8,
+      "avg_ms": 10.229,
+      "p50_ms": 10.138,
+      "p95_ms": 10.949,
+      "p99_ms": 10.99,
+      "min_ms": 9.144,
+      "max_ms": 11.0
+    },
+    "retrieval_repeated": {
+      "count": 8,
+      "avg_ms": 5.096,
+      "p50_ms": 4.825,
+      "p95_ms": 10.658,
+      "p99_ms": 10.804,
+      "min_ms": 0.033,
+      "max_ms": 10.84
+    }
+  },
+  "workflows": {
+    "simple_code_question": {
+      "count": 3,
+      "avg_ms": 18.576,
+      "p50_ms": 19.157,
+      "p95_ms": 21.082,
+      "p99_ms": 21.253,
+      "min_ms": 15.274,
+      "max_ms": 21.296,
+      "ttft_ms_est": 12.0,
+      "tokens_per_sec": 12112.4,
+      "llm_calls_per_task": 1.0,
+      "tokens_per_task": 225.0,
+      "cost_usd": 0.0,
+      "success_rate": 1.0
+    },
+    "codebase_wide_question": {
+      "count": 3,
+      "avg_ms": 21.228,
+      "p50_ms": 20.949,
+      "p95_ms": 21.761,
+      "p99_ms": 21.833,
+      "min_ms": 20.885,
+      "max_ms": 21.851,
+      "ttft_ms_est": 12.0,
+      "tokens_per_sec": 10599.2,
+      "llm_calls_per_task": 1.0,
+      "tokens_per_task": 225.0,
+      "cost_usd": 0.0,
+      "success_rate": 1.0
+    },
+    "code_generation": {
+      "count": 3,
+      "avg_ms": 32.028,
+      "p50_ms": 33.279,
+      "p95_ms": 33.302,
+      "p99_ms": 33.304,
+      "min_ms": 29.501,
+      "max_ms": 33.305,
+      "ttft_ms_est": 12.0,
+      "tokens_per_sec": 14050.2,
+      "llm_calls_per_task": 2.0,
+      "tokens_per_task": 450.0,
+      "cost_usd": 0.0,
+      "success_rate": 1.0
+    },
+    "multi_file_modification": {
+      "count": 3,
+      "avg_ms": 48.534,
+      "p50_ms": 48.557,
+      "p95_ms": 49.127,
+      "p99_ms": 49.178,
+      "min_ms": 47.854,
+      "max_ms": 49.191,
+      "ttft_ms_est": 12.0,
+      "tokens_per_sec": 18543.7,
+      "llm_calls_per_task": 4.0,
+      "tokens_per_task": 900.0,
+      "cost_usd": 0.0,
+      "success_rate": 1.0
+    },
+    "debugging_task": {
+      "count": 3,
+      "avg_ms": 35.073,
+      "p50_ms": 34.648,
+      "p95_ms": 36.002,
+      "p99_ms": 36.122,
+      "min_ms": 34.42,
+      "max_ms": 36.152,
+      "ttft_ms_est": 12.0,
+      "tokens_per_sec": 12830.4,
+      "llm_calls_per_task": 2.0,
+      "tokens_per_task": 450.0,
+      "cost_usd": 0.0,
+      "success_rate": 1.0
+    },
+    "test_generation": {
+      "count": 3,
+      "avg_ms": 36.468,
+      "p50_ms": 34.888,
+      "p95_ms": 39.391,
+      "p99_ms": 39.791,
+      "min_ms": 34.624,
+      "max_ms": 39.891,
+      "ttft_ms_est": 12.0,
+      "tokens_per_sec": 12339.6,
+      "llm_calls_per_task": 2.0,
+      "tokens_per_task": 450.0,
+      "cost_usd": 0.0,
+      "success_rate": 1.0
+    },
+    "complex_multi_agent_workflow": {
+      "count": 3,
+      "avg_ms": 48.388,
+      "p50_ms": 48.348,
+      "p95_ms": 48.739,
+      "p99_ms": 48.774,
+      "min_ms": 48.035,
+      "max_ms": 48.782,
+      "ttft_ms_est": 12.0,
+      "tokens_per_sec": 18599.7,
+      "llm_calls_per_task": 4.0,
+      "tokens_per_task": 900.0,
+      "cost_usd": 0.0,
+      "success_rate": 1.0
+    }
+  }
+}

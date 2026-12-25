@@ -1,0 +1,26 @@
+{
+  "mode": "phase3",
+  "results": [
+    {
+      "scenario": "path_sanitization",
+      "duration_ms": 47.43,
+      "rejected_unauthorized_paths": true,
+      "plan_steps": 1
+    },
+    {
+      "scenario": "bug_fix_and_self_repair",
+      "duration_ms": 91.52,
+      "tests_passed": true,
+      "iterations_used": 1,
+      "llm_calls": 5,
+      "cost_usd": 0.0
+    },
+    {
+      "scenario": "critic_blocks_regression",
+      "duration_ms": 124.0,
+      "critic_triggered_repair": true,
+      "verified": true,
+      "cost_usd": 0.0
+    }
+  ]
+}

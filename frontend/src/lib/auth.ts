@@ -35,6 +35,8 @@ export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
     disableSignUp,
+    minPasswordLength: 8,
+    maxPasswordLength: 128,
   },
   plugins: [nextCookies()],
 });

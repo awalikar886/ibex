@@ -17,13 +17,16 @@ def _serialize(a: ApprovalRequest) -> ApprovalOut:
     return ApprovalOut(
         id=a.id,
         run_id=a.run_id,
+        workspace_id=getattr(a, "workspace_id", None),
         action_type=a.action_type,
+        operation_hash=getattr(a, "operation_hash", None),
         title=a.title,
         description=a.description,
         risk_level=a.risk_level,
         payload_json=a.payload_json or {},
         status=a.status,
         decision_note=a.decision_note,
+        expires_at=getattr(a, "expires_at", None),
         decided_at=a.decided_at,
         created_at=a.created_at,
     )
@@ -57,7 +60,33 @@ async def decide_approval(
     if row.status != "pending":
         raise HTTPException(status_code=409, detail=f"Approval is already {row.status}")
 
+    try:
+        updated = await approval_coordinator.resolve(
+            db, row, body.decision, caller.user_id, body.note
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _serialize(updated)
+
+
+@router.post("/{approval_id}/cancel", response_model=ApprovalOut)
+async def cancel_approval(
+    approval_id: str,
+    caller: AuthenticatedCaller = Depends(require_caller),
+    db: AsyncSession = Depends(get_db),
+) -> ApprovalOut:
+    row = await db.scalar(
+        select(ApprovalRequest).where(
+            ApprovalRequest.id == approval_id,
+            ApprovalRequest.user_id == caller.user_id,
+        )
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    if row.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Approval is already {row.status}")
+
     updated = await approval_coordinator.resolve(
-        db, row, body.decision, caller.user_id, body.note
+        db, row, "cancelled", caller.user_id, "Cancelled by user"
     )
     return _serialize(updated)

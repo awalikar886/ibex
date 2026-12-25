@@ -13,8 +13,15 @@ async function proxyIdeRequest(
   }
 
   const { path } = await params;
+  if (
+    !Array.isArray(path) ||
+    path.length === 0 ||
+    path.some((seg) => !seg || seg === "." || seg === ".." || seg.includes("\\") || seg.includes("\0"))
+  ) {
+    return NextResponse.json({ error: "Invalid IDE API path" }, { status: 400 });
+  }
   const incomingUrl = new URL(request.url);
-  const targetPath = `/ide/${path.join("/")}${incomingUrl.search}`;
+  const targetPath = `/ide/${path.map((s) => encodeURIComponent(s)).join("/")}${incomingUrl.search}`;
   const body =
     request.method === "GET" || request.method === "HEAD"
       ? undefined

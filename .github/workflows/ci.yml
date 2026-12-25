@@ -1,0 +1,124 @@
+name: Ibex CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  backend-and-agents:
+    name: Backend, Hermes & Local Agent Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ./backend[dev] -e ./hermes[dev] -e ./local_agent[dev]
+
+      - name: Compile-check Python modules
+        run: python -m compileall -q backend/app hermes/hermes local_agent/agent
+
+      - name: Lint and format check (ruff)
+        run: ruff check backend/app hermes/hermes local_agent/agent
+
+      - name: Run pytest with JUnit report
+        run: pytest backend/tests hermes/tests local_agent/tests -v --junitxml=junit-python.xml
+
+      - name: Verify dependency integrity
+        run: pip check
+
+      - name: Upload Python test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-junit-report
+          path: junit-python.xml
+
+  frontend-web:
+    name: Next.js Frontend Lint, Types, Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.27.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prisma generate & Typecheck
+        run: |
+          pnpm exec prisma generate
+          pnpm exec tsc --noEmit -p tsconfig.json
+
+      - name: ESLint
+        run: pnpm lint
+
+      - name: Run Vitest unit & component tests
+        run: pnpm test --reporter=junit --outputFile=junit-frontend.xml
+
+      - name: Verify production build (Turbopack)
+        env:
+          DATABASE_URL: file:./prisma/ci.db
+          BACKEND_AUTH_SECRET: ci-only-secret-min-32-characters-placeholder
+        run: pnpm exec next build --turbopack
+
+      - name: Dependency vulnerability check
+        run: pnpm audit --audit-level=high
+        continue-on-error: true
+
+      - name: Upload Frontend test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-junit-report
+          path: frontend/junit-frontend.xml
+
+  desktop-monorepo:
+    name: Fox Desktop Monorepo Typecheck, Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fox-ai-ide
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.25.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: fox-ai-ide/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Workspace TypeScript check
+        run: pnpm -r --if-present typecheck
+
+      - name: Run Vitest suite
+        run: pnpm test
+
+      - name: Build desktop Electron & renderer bundle
+        run: pnpm --filter @fox/desktop build

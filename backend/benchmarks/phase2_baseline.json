@@ -1,0 +1,225 @@
+{
+  "mode": "baseline",
+  "indexing": {
+    "files": 267,
+    "chunks": 1637,
+    "symbols": 944,
+    "duration_ms": 1544.07,
+    "embedding_model": "lexical-hash-128d"
+  },
+  "strategies": [
+    {
+      "summary": {
+        "strategy": "baseline_lexical_and_ngram128",
+        "queries": 10,
+        "mrr": 0.1772,
+        "avg_latency_ms": 46.09,
+        "p50_latency_ms": 46.356,
+        "p95_latency_ms": 48.842,
+        "avg_rerank_ms": 0.0,
+        "avg_tokens": 5198.7,
+        "recall@3": 0.1,
+        "precision@3": 0.0333,
+        "ndcg@3": 0.0631,
+        "recall@5": 0.25,
+        "precision@5": 0.08,
+        "ndcg@5": 0.1423,
+        "recall@10": 0.55,
+        "precision@10": 0.09,
+        "ndcg@10": 0.2545
+      },
+      "per_query": [
+        {
+          "id": "q01_auth_signing",
+          "latency_ms": 45.41,
+          "mrr": 0.25,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "fox-ai-ide/packages/provider-adapters/src/adapters.ts",
+            "backend/tests/test_module9_performance.py",
+            "backend/app/auth/security.py",
+            "backend/app/observability.py"
+          ],
+          "tokens_used": 5194,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.5,
+          "ndcg@5": 0.2641,
+          "recall@10": 0.5,
+          "ndcg@10": 0.2641
+        },
+        {
+          "id": "q02_durable_heartbeat",
+          "latency_ms": 48.24,
+          "mrr": 0.1111,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "backend/app/observability.py",
+            "local_agent/tests/test_phase1_terminal_and_fs.py",
+            "fox-ai-ide/packages/planner/src/index.ts",
+            "fox-ai-ide/apps/desktop/renderer/src/App.tsx"
+          ],
+          "tokens_used": 5942,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "recall@10": 1.0,
+          "ndcg@10": 0.301
+        },
+        {
+          "id": "q03_fs_sandbox",
+          "latency_ms": 42.72,
+          "mrr": 0.1429,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "fox-ai-ide/packages/tool-runtime/src/index.ts",
+            "fox-ai-ide/packages/database/src/client.ts",
+            "frontend/src/components/ide/ide-workbench.tsx",
+            "local_agent/tests/test_local_agent.py"
+          ],
+          "tokens_used": 4183,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "recall@10": 0.5,
+          "ndcg@10": 0.2044
+        },
+        {
+          "id": "q04_provider_circuits",
+          "latency_ms": 44.72,
+          "mrr": 0.125,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "backend/tests/test_platform_scenarios.py",
+            "backend/app/observability.py",
+            "backend/tests/test_phase1_hardening.py",
+            "frontend/src/components/ide/ide-workbench.tsx"
+          ],
+          "tokens_used": 5995,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "recall@10": 0.5,
+          "ndcg@10": 0.1934
+        },
+        {
+          "id": "q05_ws_workbench",
+          "latency_ms": 47.3,
+          "mrr": 0.0,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "backend/tests/test_platform_scenarios.py",
+            "frontend/src/hooks/use-prefers-reduced-motion.ts",
+            "backend/app/routers/workspaces.py",
+            "backend/tests/test_autonomous_e2e.py"
+          ],
+          "tokens_used": 4018,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "recall@10": 0.0,
+          "ndcg@10": 0.0
+        },
+        {
+          "id": "q06_patch_syntax",
+          "latency_ms": 49.33,
+          "mrr": 0.1429,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "backend/tests/test_security_and_regressions.py",
+            "hermes/tests/test_patching_and_debugging.py",
+            "frontend/src/components/ide/patches-panel.tsx",
+            "backend/tests/test_security_and_regressions.py"
+          ],
+          "tokens_used": 5906,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "recall@10": 0.5,
+          "ndcg@10": 0.2044
+        },
+        {
+          "id": "q07_import_cycles",
+          "latency_ms": 47.69,
+          "mrr": 0.5,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "hermes/hermes/intelligence/indexer.py",
+            "backend/tests/test_module9_performance.py",
+            "backend/tests/test_module9_performance.py",
+            "frontend/src/hooks/use-hermes-stream.ts"
+          ],
+          "tokens_used": 5206,
+          "recall@3": 1.0,
+          "ndcg@3": 0.6309,
+          "recall@5": 1.0,
+          "ndcg@5": 0.6309,
+          "recall@10": 1.0,
+          "ndcg@10": 0.6309
+        },
+        {
+          "id": "q08_secret_scrub",
+          "latency_ms": 47.74,
+          "mrr": 0.25,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "frontend/src/components/ide/studio-ui.tsx",
+            "frontend/src/components/ide/ide-workbench.tsx",
+            "backend/app/observability.py",
+            "hermes/tests/test_intelligence.py"
+          ],
+          "tokens_used": 5177,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.5,
+          "ndcg@5": 0.2641,
+          "recall@10": 0.5,
+          "ndcg@10": 0.2641
+        },
+        {
+          "id": "q09_free_enforcement",
+          "latency_ms": 43.47,
+          "mrr": 0.25,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "backend/tests/test_router_and_workflows.py",
+            "backend/tests/test_module9_performance.py",
+            "backend/app/router_engine/model_router.py",
+            "backend/app/router_engine/model_router.py"
+          ],
+          "tokens_used": 5930,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.5,
+          "ndcg@5": 0.2641,
+          "recall@10": 1.0,
+          "ndcg@10": 0.4825
+        },
+        {
+          "id": "q10_graph_auth_impact",
+          "latency_ms": 44.32,
+          "mrr": 0.0,
+          "top_files": [
+            "backend/benchmarks/benchmark_phase2_retrieval.py",
+            "fox-ai-ide/packages/provider-adapters/src/adapters.ts",
+            "fox-ai-ide/packages/provider-adapters/src/adapters.ts",
+            "fox-ai-ide/packages/provider-adapters/src/adapters.ts",
+            "fox-ai-ide/packages/provider-adapters/src/adapters.ts"
+          ],
+          "tokens_used": 4436,
+          "recall@3": 0.0,
+          "ndcg@3": 0.0,
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "recall@10": 0.0,
+          "ndcg@10": 0.0
+        }
+      ]
+    }
+  ]
+}

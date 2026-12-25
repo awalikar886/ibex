@@ -1,0 +1,19 @@
+{
+  "mode": "baseline",
+  "results": [
+    {
+      "scenario": "path_sanitization",
+      "duration_ms": 28.66,
+      "rejected_unauthorized_paths": false,
+      "plan_steps": 1
+    },
+    {
+      "scenario": "bug_fix_and_self_repair",
+      "duration_ms": 54.42,
+      "tests_passed": true,
+      "iterations_used": 1,
+      "llm_calls": 5,
+      "cost_usd": 0.0
+    }
+  ]
+}

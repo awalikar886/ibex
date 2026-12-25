@@ -27,7 +27,7 @@ class _DebounceHandler(FileSystemEventHandler):
         if event.is_directory:
             return
         src = Path(str(event.src_path))
-        if any(part in IGNORED_DIRS for part in src.parts):
+        if src.is_symlink() or any(part in IGNORED_DIRS for part in src.parts):
             return
         try:
             rel = src.resolve().relative_to(self.root).as_posix()

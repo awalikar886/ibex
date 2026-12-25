@@ -19,6 +19,7 @@ from app.router_engine.free_policy import FreePolicyViolationError
 from app.router_engine.registry import get_static_model_map
 from app.schemas.ide import RunCreateIn, RunMessageIn, RunOut
 from app.services.event_bus import event_bus
+from app.telemetry import telemetry_store
 
 router = APIRouter(prefix="/ide/runs", tags=["runs"])
 
@@ -55,6 +56,13 @@ def _serialize_run(run: AgentRun) -> RunOut:
         error_message=run.error_message,
         iterations_used=run.iterations_used,
         max_iterations=run.max_iterations,
+        progress_percent=getattr(run, "progress_percent", 0) or 0,
+        current_step_title=getattr(run, "current_step_title", None),
+        worker_id=getattr(run, "worker_id", None),
+        cancel_requested=bool(getattr(run, "cancel_requested", False)),
+        retry_count=getattr(run, "retry_count", 0) or 0,
+        timeout_seconds=getattr(run, "timeout_seconds", 900) or 900,
+        started_at=getattr(run, "started_at", None),
         created_at=run.created_at,
         updated_at=run.updated_at,
         completed_at=run.completed_at,
@@ -65,13 +73,14 @@ def _serialize_run(run: AgentRun) -> RunOut:
 async def list_runs(
     workspace_id: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> list[RunOut]:
     stmt = select(AgentRun).where(AgentRun.user_id == caller.user_id)
     if workspace_id:
         stmt = stmt.where(AgentRun.workspace_id == workspace_id)
-    stmt = stmt.order_by(AgentRun.created_at.desc()).limit(limit)
+    stmt = stmt.order_by(AgentRun.created_at.desc()).offset(offset).limit(limit)
     rows = (await db.scalars(stmt)).all()
     return [_serialize_run(r) for r in rows]
 
@@ -229,6 +238,7 @@ async def get_run_timeline(
             }
             for a in approvals
         ],
+        "performance_spans": telemetry_store.get_run_timeline(run_id),
     }
 
 
@@ -238,6 +248,8 @@ async def pause_run(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> RunOut:
+    from app.services.run_orchestrator import publish_control_signal
+
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
@@ -246,6 +258,7 @@ async def pause_run(
     ctrl = get_run_control(run_id)
     ctrl["paused"] = True
     ctrl["resume_event"].clear()
+    await publish_control_signal(run_id, paused=True)
     if run.status in ("queued", "planning", "running"):
         run.status = "paused"
         await db.commit()
@@ -260,6 +273,8 @@ async def resume_run(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> RunOut:
+    from app.services.run_orchestrator import publish_control_signal
+
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
@@ -268,6 +283,7 @@ async def resume_run(
     ctrl = get_run_control(run_id)
     ctrl["paused"] = False
     ctrl["resume_event"].set()
+    await publish_control_signal(run_id, paused=False)
     if run.status == "paused":
         run.status = "running"
         await db.commit()
@@ -282,6 +298,9 @@ async def stop_run(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> RunOut:
+    from app.services.approval_service import approval_coordinator
+    from app.services.run_orchestrator import publish_control_signal
+
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
@@ -291,11 +310,15 @@ async def stop_run(
     ctrl["stopped"] = True
     ctrl["paused"] = False
     ctrl["resume_event"].set()
+    run.cancel_requested = True
+    await publish_control_signal(run_id, paused=False, stopped=True)
     if run.status not in ("completed", "failed", "stopped"):
         run.status = "stopped"
-        await db.commit()
-        await db.refresh(run)
-    await event_bus.publish(f"ide:run:{run_id}", {"type": "run_status", "status": run.status})
+        run.state_machine_state = "CANCELLED"
+    await db.commit()
+    await db.refresh(run)
+    await approval_coordinator.cancel_pending_for_run(run_id, reason="Run stopped by user")
+    await event_bus.publish(f"ide:run:{run_id}", {"type": "run_status", "status": run.status, "state_machine_state": run.state_machine_state})
     return _serialize_run(run)
 
 
@@ -306,6 +329,8 @@ async def post_followup_message(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    from app.services.run_orchestrator import enqueue_followup_message
+
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
@@ -317,13 +342,7 @@ async def post_followup_message(
     await db.commit()
     await db.refresh(msg)
 
-    # Enqueue follow-up instruction into active orchestrator queue!
-    from app.services.run_orchestrator import schedule_hermes_run
-
-    followups: dict[str, list[str]] = getattr(schedule_hermes_run, "_followups", {})
-    if not hasattr(schedule_hermes_run, "_followups"):
-        setattr(schedule_hermes_run, "_followups", followups)
-    followups.setdefault(run.id, []).append(clean_text)
+    await enqueue_followup_message(run.id, clean_text)
 
     await event_bus.publish(
         f"ide:run:{run_id}",
@@ -382,7 +401,7 @@ async def resume_run_from_checkpoint(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> RunOut:
-    from app.services.run_orchestrator import schedule_hermes_run
+    from app.services.run_orchestrator import publish_control_signal, schedule_hermes_run
 
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
@@ -396,8 +415,11 @@ async def resume_run_from_checkpoint(
     ctrl["stopped"] = False
     ctrl["paused"] = False
     ctrl["resume_event"].set()
+    await publish_control_signal(run_id, paused=False, stopped=False)
+    run.cancel_requested = False
     run.status = "running"
     run.state_machine_state = "RETRYING"
+    run.retry_count = (run.retry_count or 0) + 1
     run.error_message = None
     run.completed_at = None
     await db.commit()

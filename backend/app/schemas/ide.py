@@ -41,12 +41,16 @@ class WorkspaceCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     root_path: str = Field(min_length=1, max_length=1024)
     agent_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 class WorkspaceOut(BaseModel):
     id: str
     name: str
     root_path: str
+    organization_id: str | None = None
+    team_id: str | None = None
     agent_id: str | None
     agent_status: str = "offline"
     is_active: bool
@@ -148,6 +152,13 @@ class RunOut(BaseModel):
     error_message: str | None = None
     iterations_used: int = 0
     max_iterations: int = 3
+    progress_percent: int = 0
+    current_step_title: str | None = None
+    worker_id: str | None = None
+    cancel_requested: bool = False
+    retry_count: int = 0
+    timeout_seconds: int = 900
+    started_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None = None
@@ -161,12 +172,15 @@ class ApprovalDecisionIn(BaseModel):
 class ApprovalOut(BaseModel):
     id: str
     run_id: str
+    workspace_id: str | None = None
     action_type: str
+    operation_hash: str | None = None
     title: str
     description: str
     risk_level: str
     payload_json: dict[str, Any]
     status: str
     decision_note: str | None = None
+    expires_at: datetime | None = None
     decided_at: datetime | None = None
     created_at: datetime
