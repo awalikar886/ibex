@@ -1,0 +1,16 @@
+{
+  "name": "fox-ai-ide",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.25.1",
+  "scripts": {
+    "typecheck": "corepack pnpm -r --if-present typecheck",
+    "test": "vitest run",
+    "build": "corepack pnpm -r --if-present build",
+    "dev:desktop": "corepack pnpm --filter @fox/desktop dev"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

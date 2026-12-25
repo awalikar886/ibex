@@ -1,0 +1,9 @@
+{
+  "name": "hermes-local-pg",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@electric-sql/pglite": "^0.5.8",
+    "@electric-sql/pglite-socket": "^0.0.19"
+  }
+}

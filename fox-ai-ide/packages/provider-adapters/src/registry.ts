@@ -1,0 +1,67 @@
+import type { ModelSpec } from "@fox/shared-types";
+
+export const PROVIDER_DEFAULT_URLS = {
+  groq: "https://api.groq.com/openai/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta",
+  nvidia_nim: "https://integrate.api.nvidia.com/v1",
+  openrouter: "https://openrouter.ai/api/v1",
+  ollama: "http://127.0.0.1:11434",
+} as const;
+
+export const DEFAULT_MODEL_REGISTRY: ModelSpec[] = [
+  {
+    id: "gemini:gemini-2.5-flash",
+    providerId: "gemini",
+    upstreamModel: "gemini-2.5-flash",
+    displayName: "Gemini 2.5 Flash (Free Tier)",
+    contextWindow: 1_000_000,
+    qualityScore: 0.90,
+    inputCostPerMillion: 0,
+    outputCostPerMillion: 0,
+    capabilities: { coding: true, reasoning: true, vision: true, toolCalling: true, structuredOutput: true, streaming: true },
+  },
+  {
+    id: "nvidia_nim:qwen/qwen2.5-coder-32b-instruct",
+    providerId: "nvidia_nim",
+    upstreamModel: "qwen/qwen2.5-coder-32b-instruct",
+    displayName: "Qwen 2.5 Coder 32B (NVIDIA NIM)",
+    contextWindow: 32_768,
+    qualityScore: 0.88,
+    inputCostPerMillion: 0,
+    outputCostPerMillion: 0,
+    capabilities: { coding: true, reasoning: true, vision: false, toolCalling: true, structuredOutput: true, streaming: true },
+  },
+  {
+    id: "groq:llama-3.3-70b-versatile",
+    providerId: "groq",
+    upstreamModel: "llama-3.3-70b-versatile",
+    displayName: "Llama 3.3 70B (Groq Free)",
+    contextWindow: 131_072,
+    qualityScore: 0.85,
+    inputCostPerMillion: 0,
+    outputCostPerMillion: 0,
+    capabilities: { coding: true, reasoning: true, vision: false, toolCalling: true, structuredOutput: true, streaming: true },
+  },
+  {
+    id: "openrouter:deepseek/deepseek-chat-v3-0324:free",
+    providerId: "openrouter",
+    upstreamModel: "deepseek/deepseek-chat-v3-0324:free",
+    displayName: "DeepSeek Chat V3 (:free)",
+    contextWindow: 64_000,
+    qualityScore: 0.87,
+    inputCostPerMillion: 0,
+    outputCostPerMillion: 0,
+    capabilities: { coding: true, reasoning: true, vision: false, toolCalling: true, structuredOutput: true, streaming: true },
+  },
+  {
+    id: "ollama:qwen2.5-coder:7b",
+    providerId: "ollama",
+    upstreamModel: "qwen2.5-coder:7b",
+    displayName: "Qwen 2.5 Coder 7B (Local Ollama)",
+    contextWindow: 32_768,
+    qualityScore: 0.74,
+    inputCostPerMillion: 0,
+    outputCostPerMillion: 0,
+    capabilities: { coding: true, reasoning: true, vision: false, toolCalling: true, structuredOutput: true, streaming: true },
+  },
+];

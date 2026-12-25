@@ -1,0 +1,32 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmitOnError": true,
+    "forceConsistentCasingInFileNames": true,
+    "baseUrl": ".",
+    "paths": {
+      "@fox/shared-types": ["packages/shared-types/src/index.ts"],
+      "@fox/database": ["packages/database/src/index.ts"],
+      "@fox/workspace-engine": ["packages/workspace-engine/src/index.ts"],
+      "@fox/permission-engine": ["packages/permission-engine/src/index.ts"],
+      "@fox/provider-adapters": ["packages/provider-adapters/src/index.ts"],
+      "@fox/model-router": ["packages/model-router/src/index.ts"],
+      "@fox/context-engine": ["packages/context-engine/src/index.ts"],
+      "@fox/tool-runtime": ["packages/tool-runtime/src/index.ts"],
+      "@fox/planner": ["packages/planner/src/index.ts"],
+      "@fox/agent-core": ["packages/agent-core/src/index.ts"],
+      "@fox/verification-engine": ["packages/verification-engine/src/index.ts"],
+      "@fox/agent-scheduler": ["packages/agent-scheduler/src/index.ts"],
+      "@fox/memory-engine": ["packages/memory-engine/src/index.ts"],
+      "@fox/browser-engine": ["packages/browser-engine/src/index.ts"],
+      "@fox/computer-engine": ["packages/computer-engine/src/index.ts"]
+    }
+  }
+}

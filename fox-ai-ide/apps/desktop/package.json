@@ -1,0 +1,46 @@
+{
+  "name": "@fox/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json --noEmit && esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --external:node:sqlite --outfile=dist-electron/main.cjs && esbuild preload/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "build": "corepack pnpm build:electron && corepack pnpm build:renderer",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit"
+  },
+  "dependencies": {
+    "@fox/agent-core": "workspace:*",
+    "@fox/agent-runtime": "workspace:*",
+    "@fox/context-engine": "workspace:*",
+    "@fox/database": "workspace:*",
+    "@fox/memory-engine": "workspace:*",
+    "@fox/model-router": "workspace:*",
+    "@fox/permission-engine": "workspace:*",
+    "@fox/shared-types": "workspace:*",
+    "@fox/tool-runtime": "workspace:*",
+    "@fox/workspace-engine": "workspace:*",
+    "@monaco-editor/react": "^4.7.0",
+    "drizzle-orm": "^0.41.0",
+    "lucide-react": "^0.503.0",
+    "monaco-editor": "^0.52.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.24.2",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.0.4",
+    "electron": "^35.2.0",
+    "esbuild": "^0.28.1",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.7"
+  }
+}

@@ -1,0 +1,59 @@
+# Dependencies & Python virtual environments
+node_modules/
+.pnp
+.pnp.*
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Next.js, Vite, Electron & TypeScript build outputs
+.next/
+.next-*/
+dist/
+dist-electron/
+out/
+build/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+frontend/src/generated/prisma/
+.fox-worktrees/
+
+# Local databases & PostgreSQL cluster data
+.pgdata/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Environment files, credentials, and pairing tokens
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+local_agent/agent_config.json
+fox_credentials.vault.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs, reports, and OS files
+*.log
+npm-debug.log*
+yarn-debug.log*
+.pnpm-debug.log*
+playwright-report/
+test-results/
+.DS_Store
+Thumbs.db
