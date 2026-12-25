@@ -1,5 +1,5 @@
 from collections.abc import AsyncGenerator
-from sqlalchemy import text
+from sqlalchemy import NullPool, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -30,6 +30,8 @@ def get_engine() -> AsyncEngine:
         }
         if is_sqlite:
             engine_kwargs["connect_args"] = {"check_same_thread": False}
+            if ":memory:" not in settings.database_url:
+                engine_kwargs["poolclass"] = NullPool
         else:
             engine_kwargs["pool_size"] = settings.database_pool_size
             engine_kwargs["max_overflow"] = settings.database_max_overflow
@@ -52,6 +54,11 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 def reset_db_engine(database_url: str | None = None) -> None:
     """Used by tests to swap database URLs cleanly."""
     global _engine, _session_factory
+    if _engine is not None:
+        try:
+            _engine.sync_engine.dispose()
+        except Exception:
+            pass
     if database_url is not None:
         settings = get_settings()
         settings.database_url = database_url

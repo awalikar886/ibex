@@ -2,7 +2,7 @@
   "name": "fox-ai-ide",
   "version": "0.1.0",
   "private": true,
-  "packageManager": "pnpm@10.27.0",
+  "packageManager": "pnpm@12.25.1",
   "scripts": {
     "typecheck": "corepack pnpm -r --if-present typecheck",
     "test": "vitest run",

@@ -119,31 +119,35 @@ def test_approval_risk_classification():
 
 @pytest.mark.asyncio
 async def test_record_usage_initializes_new_quota_row(tmp_path):
-    from app.db import get_session_factory, init_db, reset_db_engine
+    from app.db import get_engine, get_session_factory, init_db, reset_db_engine
     from app.router_engine.model_router import _record_usage
 
     reset_db_engine(f"sqlite+aiosqlite:///{(tmp_path / 'q.db').as_posix()}")
-    await init_db()
-    factory = get_session_factory()
-    async with factory() as db:
-        await _record_usage(
-            db,
-            user_id="u-quota",
-            spec=DEFAULT_FREE_MODELS[0],
-            prompt_tokens=120,
-            completion_tokens=45,
-        )
-        await _record_usage(
-            db,
-            user_id="u-quota",
-            spec=DEFAULT_FREE_MODELS[0],
-            prompt_tokens=10,
-            completion_tokens=5,
-        )
-    from sqlalchemy import select
-    async with factory() as db:
-        row = await db.scalar(select(QuotaUsageRecord).where(QuotaUsageRecord.user_id == "u-quota"))
-        assert row is not None
-        assert row.requests_count == 2
-        assert row.prompt_tokens == 130
-        assert row.completion_tokens == 50
+    try:
+        await init_db()
+        factory = get_session_factory()
+        async with factory() as db:
+            await _record_usage(
+                db,
+                user_id="u-quota",
+                spec=DEFAULT_FREE_MODELS[0],
+                prompt_tokens=120,
+                completion_tokens=45,
+            )
+            await _record_usage(
+                db,
+                user_id="u-quota",
+                spec=DEFAULT_FREE_MODELS[0],
+                prompt_tokens=10,
+                completion_tokens=5,
+            )
+        from sqlalchemy import select
+        async with factory() as db:
+            row = await db.scalar(select(QuotaUsageRecord).where(QuotaUsageRecord.user_id == "u-quota"))
+            assert row is not None
+            assert row.requests_count == 2
+            assert row.prompt_tokens == 130
+            assert row.completion_tokens == 50
+    finally:
+        await get_engine().dispose()
+        reset_db_engine()

@@ -35,7 +35,11 @@ def client(tmp_path: Path):
 
     app = create_app()
     with TestClient(app) as tc:
-        yield tc
+        try:
+            yield tc
+        finally:
+            set_redis_client(None)
+            reset_db_engine()
 
 
 def signed_headers(user_id: str = "user-1", team_id: str | None = None) -> dict[str, str]:
