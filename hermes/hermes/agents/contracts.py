@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from hermes.brain.intent import AgentRole
 from hermes.prompts import TOOL_SCHEMAS
 from hermes.types import Capability
 

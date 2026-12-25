@@ -113,7 +113,6 @@ def explain_merge_conflicts_in_text(file_path: str, text: str) -> list[dict[str,
 def suggest_commit_message(changed_files: list[str], diff_text: str) -> str:
     if not changed_files:
         return "chore: no local workspace changes detected"
-    lower_all = " ".join(changed_files).lower()
     if all("test" in f.lower() for f in changed_files):
         kind = "test"
     elif all(f.lower().endswith(".md") or "/docs/" in f.lower() for f in changed_files):

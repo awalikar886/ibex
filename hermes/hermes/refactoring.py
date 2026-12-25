@@ -346,7 +346,7 @@ def analyze_refactoring_opportunities(
                         pass
 
     duplication_pairs: list[dict[str, Any]] = []
-    for sig, occs in sig_buckets.items():
+    for _sig, occs in sig_buckets.items():
         if len(occs) >= 2:
             primary = occs[0]
             for dup in occs[1:]:

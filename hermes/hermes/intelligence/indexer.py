@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import math
@@ -150,7 +150,7 @@ def semantic_vector(text: str, dim: int = EMBEDDING_DIM) -> list[float]:
 def cosine_similarity(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
     return max(0.0, min(1.0, dot))
 
 
@@ -571,7 +571,7 @@ class CodebaseIndex:
         vecs = self.embedding_backend.embed_passages(texts)
         model_id = getattr(self.embedding_backend, "model_id", "unknown")
         model_ver = getattr(self.embedding_backend, "version", "1")
-        for ch, vec in zip(chunks, vecs):
+        for ch, vec in zip(chunks, vecs, strict=False):
             ch.dense_vector = vec
             ch.embedding_model = model_id
             ch.embedding_version = model_ver

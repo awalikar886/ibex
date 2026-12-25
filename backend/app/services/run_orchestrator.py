@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 from typing import Any
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from app.config import get_settings
 from app.db import get_session_factory
@@ -141,7 +141,7 @@ async def enqueue_followup_message(run_id: str, content: str) -> None:
         pass
     followups: dict[str, list[str]] = getattr(schedule_hermes_run, "_followups", {})
     if not hasattr(schedule_hermes_run, "_followups"):
-        setattr(schedule_hermes_run, "_followups", followups)
+        schedule_hermes_run._followups = followups
     followups.setdefault(run_id, []).append(content)
 
 
@@ -174,7 +174,6 @@ def schedule_hermes_run(run_id: str) -> None:
 
 async def recover_interrupted_runs() -> list[str]:
     """Recovers runs left active when a previous backend worker terminated unexpectedly."""
-    settings = get_settings()
     factory = get_session_factory()
     now = datetime.now(timezone.utc)
     resumed_ids: list[str] = []

@@ -143,8 +143,9 @@ class VectorStoreService:
                 filters.append("file_path LIKE :fprefix")
                 params["fprefix"] = f"{file_prefix}%"
 
+            dim = int(dim)
             sql = text(
-                f"SELECT chunk_id, file_path, language, symbol_name, symbol_type, parent_symbol, "
+                f"SELECT chunk_id, file_path, language, symbol_name, symbol_type, parent_symbol, "  # noqa: S608
                 f"start_line, end_line, snippet, "
                 f"1.0 - ((embedding::vector({dim})) <=> (:qvec::vector({dim}))) AS score "
                 f"FROM ide_code_chunks WHERE {' AND '.join(filters)} "
@@ -189,7 +190,7 @@ class VectorStoreService:
         q = np.asarray(query_vector, dtype=np.float32)
         mat = np.asarray([r.embedding for r in valid_rows], dtype=np.float32)
         sims = (mat @ q).tolist()
-        ranked = sorted(zip(valid_rows, sims), key=lambda item: item[1], reverse=True)[:top_k]
+        ranked = sorted(zip(valid_rows, sims, strict=False), key=lambda item: item[1], reverse=True)[:top_k]
         return [
             {
                 "chunk_id": r.chunk_id,

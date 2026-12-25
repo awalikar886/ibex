@@ -27,12 +27,10 @@ from hermes.brain.algorithms import (
     LoopDetector,
     analyze_change_impact,
     assess_operation_risk,
-    evaluate_completion,
 )
 from hermes.brain.dag_scheduler import DAGExecutor, DAGNode, detect_dag_cycle
 from hermes.brain.intent import classify_intent
 from hermes.brain.planner import StructuredPlanner
-from hermes.debugging import parse_stack_trace
 from hermes.dependency_intel import analyze_dependencies
 from hermes.doc_agent import detect_stale_docs
 from hermes.git_intelligence import analyze_repository_git_intelligence
@@ -50,9 +48,6 @@ from hermes.reasoning import (
     record_reasoning_decision,
 )
 from hermes.prompts import (
-    PLANNER_SYSTEM_PROMPT,
-    REVIEWER_SYSTEM_PROMPT,
-    TOOL_SCHEMAS,
     WORKER_SYSTEM_PROMPT,
 )
 from hermes.refactoring import analyze_refactoring_opportunities
@@ -62,7 +57,7 @@ from hermes.security import (
     inspect_untrusted_content,
     review_code_changes,
 )
-from hermes.testing_engine import generate_tests_for_file, prioritize_tests
+from hermes.testing_engine import generate_tests_for_file
 from hermes.types import (
     Capability,
     HermesOutcome,
@@ -228,7 +223,7 @@ class HermesOrchestrator:
                     for mf in meta_targets
                 ]
             )
-            for meta_file, res in zip(meta_targets, meta_results):
+            for meta_file, res in zip(meta_targets, meta_results, strict=False):
                 if res.get("content"):
                     snippets.append(f"### {meta_file}\n{res['content'][:1600]}")
 

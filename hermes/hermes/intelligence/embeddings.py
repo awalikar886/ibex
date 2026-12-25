@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import os
 from typing import Any, Protocol
 import numpy as np
@@ -139,7 +138,7 @@ class LocalOnnxEmbedder:
 
             norms = np.linalg.norm(pooled, axis=1, keepdims=True)
             normalized = (pooled / np.clip(norms, a_min=1e-9, a_max=None)).astype(np.float32).tolist()
-            for (orig_idx, hkey, _), vec in zip(slice_items, normalized):
+            for (orig_idx, hkey, _), vec in zip(slice_items, normalized, strict=False):
                 out_vecs[orig_idx] = vec
                 if len(_TEXT_VEC_CACHE) < 16384:
                     _TEXT_VEC_CACHE[hkey] = vec

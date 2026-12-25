@@ -77,18 +77,25 @@ def scan_performance_hotspots(
             is_async = isinstance(node, ast.AsyncFunctionDef)
 
             # Walk statements tracking loop nesting depth
-            def _walk_body(cur: ast.AST, loop_depth: int) -> None:
+            def _walk_body(
+                cur: ast.AST,
+                loop_depth: int,
+                *,
+                _fp: str = fp,
+                _fn: str = node.name,
+                _async: bool = is_async,
+            ) -> None:
                 for child in ast.iter_child_nodes(cur):
                     if isinstance(child, (ast.For, ast.AsyncFor, ast.While)):
                         new_depth = loop_depth + 1
                         if new_depth == 2:
                             bottlenecks.append(
                                 PerformanceBottleneck(
-                                    bottleneck_id=f"quad:{fp}:{node.name}:{child.lineno}",
+                                    bottleneck_id=f"quad:{_fp}:{_fn}:{child.lineno}",
                                     category="quadratic_loop",
                                     severity="medium",
-                                    file_path=fp,
-                                    symbol=node.name,
+                                    file_path=_fp,
+                                    symbol=_fn,
                                     line_start=child.lineno,
                                     estimated_impact="Potential O(N^2) runtime growth on larger inputs",
                                     recommendation="Replace inner membership/search loop with a dict/set lookup if order permits.",
@@ -96,7 +103,7 @@ def scan_performance_hotspots(
                             )
                         _walk_body(child, new_depth)
                     else:
-                        if is_async and isinstance(child, ast.Call):
+                        if _async and isinstance(child, ast.Call):
                             call_name = ""
                             if isinstance(child.func, ast.Attribute):
                                 mod_part = child.func.value.id if isinstance(child.func.value, ast.Name) else ""
@@ -106,27 +113,27 @@ def scan_performance_hotspots(
                                 ):
                                     bottlenecks.append(
                                         PerformanceBottleneck(
-                                            bottleneck_id=f"blocking:{fp}:{node.name}:{child.lineno}",
+                                            bottleneck_id=f"blocking:{_fp}:{_fn}:{child.lineno}",
                                             category="blocking_in_async",
                                             severity="high",
-                                            file_path=fp,
-                                            symbol=node.name,
+                                            file_path=_fp,
+                                            symbol=_fn,
                                             line_start=child.lineno,
                                             estimated_impact="Blocks asyncio event loop across concurrent requests",
                                             recommendation=f"Replace blocking `{call_name}()` with async equivalent (`asyncio.sleep` / `httpx.AsyncClient` / `to_thread`).",
                                         )
                                     )
-                        if loop_depth >= 1 and is_async and isinstance(child, ast.Await):
+                        if loop_depth >= 1 and _async and isinstance(child, ast.Await):
                             # Check N+1 DB/HTTP awaits inside loops
                             inner_txt = ast.unparse(child)
                             if any(tok in inner_txt for tok in (".execute(", ".scalar(", ".fetch", "session.")):
                                 bottlenecks.append(
                                     PerformanceBottleneck(
-                                        bottleneck_id=f"n_plus_one:{fp}:{node.name}:{child.lineno}",
+                                        bottleneck_id=f"n_plus_one:{_fp}:{_fn}:{child.lineno}",
                                         category="n_plus_one_query",
                                         severity="high",
-                                        file_path=fp,
-                                        symbol=node.name,
+                                        file_path=_fp,
+                                        symbol=_fn,
                                         line_start=child.lineno,
                                         estimated_impact="Per-iteration async DB/network round-trip scales latency linearly with N",
                                         recommendation="Batch queries before the loop (`WHERE id IN ...`) or gather bounded concurrent awaits.",

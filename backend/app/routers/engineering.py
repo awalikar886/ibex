@@ -16,8 +16,7 @@ from hermes.debate import run_multi_model_debate
 from hermes.dependency_intel import analyze_dependencies
 from hermes.doc_agent import detect_stale_docs
 from hermes.git_intelligence import analyze_repository_git_intelligence
-from hermes.intelligence import get_or_update_cached_index, intelligence_cache, onboard_project
-from hermes.intelligence.knowledge_graph import CodeKnowledgeGraph
+from hermes.intelligence import get_or_update_cached_index, intelligence_cache
 from hermes.performance_agent import scan_performance_hotspots
 from hermes.refactoring import analyze_refactoring_opportunities
 from hermes.regression_engine import analyze_post_edit_regression_risk, compare_test_runs

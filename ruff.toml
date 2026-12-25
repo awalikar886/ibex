@@ -1,0 +1,16 @@
+line-length = 110
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "B", "S"]
+ignore = ["E501", "S101", "B008", "S110", "S112"]
+
+[lint.per-file-ignores]
+"backend/app/main.py" = ["E402"]
+"backend/app/config.py" = ["S104", "S105"]
+"hermes/hermes/intelligence/embeddings.py" = ["S106"]
+"hermes/hermes/intelligence/reranker.py" = ["S106"]
+"hermes/hermes/dependency_intel.py" = ["S603", "S607"]
+"hermes/hermes/git_intelligence.py" = ["S603", "S607"]
+"hermes/hermes/testing_engine.py" = ["S603"]
+"backend/app/services/vector_store.py" = ["S608"]

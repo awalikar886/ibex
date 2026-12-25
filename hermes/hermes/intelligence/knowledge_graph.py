@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hermes.intelligence.indexer import CodebaseIndex, SymbolDef
+from hermes.intelligence.indexer import CodebaseIndex
 
 
 @dataclass(frozen=True)

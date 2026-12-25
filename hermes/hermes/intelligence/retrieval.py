@@ -191,7 +191,7 @@ class HybridRetriever:
             q_dense = self.embedding_backend.embed_queries([query])[0]
             eligible_chunks = [c for c in chunks if c.dense_vector is not None and c.embedding_model == emb_id]
             sims = cosine_scores_matrix(q_dense, [c.dense_vector for c in eligible_chunks if c.dense_vector is not None])
-            for c, sim in zip(eligible_chunks, sims):
+            for c, sim in zip(eligible_chunks, sims, strict=False):
                 dense_scores_by_cid[c.chunk_id] = sim
             timings["semantic_embed_search"] = round((time.perf_counter() - t_embed) * 1000.0, 2)
         q_lex_vec = semantic_vector(query)
@@ -382,7 +382,7 @@ class HybridRetriever:
             rr_scores = self.reranker_backend.score_pairs(query, passages)
             spread = (max(rr_scores) - min(rr_scores)) if rr_scores else 0.0
             if rr_scores and max(rr_scores) >= 0.05 and spread >= 0.05:
-                for hit, rr_s in zip(pool, rr_scores):
+                for hit, rr_s in zip(pool, rr_scores, strict=False):
                     hit.components["rerank"] = rr_s
                     hit.score = 0.65 * hit.score + 0.35 * rr_s
                     hit.reasons.append(f"rerank:{round(rr_s, 3)}")

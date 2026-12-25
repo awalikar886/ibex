@@ -25,6 +25,10 @@ dev = [
 [project.scripts]
 hermes-local-agent = "agent.main:cli"
 
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agent*"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
