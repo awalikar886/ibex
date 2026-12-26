@@ -154,7 +154,16 @@ async def run_controlled_dast(
         }
 
     async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-        resp = await client.get(target_url)
+        try:
+            resp = await client.get(target_url)
+        except httpx.HTTPError as exc:
+            return {
+                "authorized": True,
+                "target_url": target_url,
+                "status_code": 0,
+                "error": f"Target unreachable: {exc}",
+                "findings": [],
+            }
         findings = analyze_http_response_snapshot(
             target_url=target_url,
             status_code=resp.status_code,

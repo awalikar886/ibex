@@ -333,7 +333,7 @@ def test_phase1_every_role_against_every_mutating_route_and_agent_ownership(
             ("POST", "/ide/workspaces/{workspace_id}/research/tasks"): (f"/ide/workspaces/{ws_id}/research/tasks", {"query": "sort algo"}, WRITE_CAPABLE_ROLES),
             ("POST", "/ide/workspaces/{workspace_id}/search"): (f"/ide/workspaces/{ws_id}/search", {"query": "hello"}, WRITE_CAPABLE_ROLES),
             ("POST", "/ide/workspaces/{workspace_id}/search-hybrid"): (f"/ide/workspaces/{ws_id}/search-hybrid", {"query": "hello"}, WRITE_CAPABLE_ROLES),
-            ("POST", "/ide/workspaces/{workspace_id}/security/dast"): (f"/ide/workspaces/{ws_id}/security/dast", {"target_url": "http://127.0.0.1:3107"}, WRITE_CAPABLE_ROLES),
+            ("POST", "/ide/workspaces/{workspace_id}/security/dast"): (f"/ide/workspaces/{ws_id}/security/dast", {"target_url": "http://127.0.0.1:3107", "snapshot_response": {"status_code": 200, "headers": {}, "body": "ok"}}, WRITE_CAPABLE_ROLES),
             ("POST", "/ide/workspaces/{workspace_id}/security/findings/{finding_id}/remediate"): (f"/ide/workspaces/{ws_id}/security/findings/find-nonexistent/remediate", {"action": "mark_remediated"}, WRITE_CAPABLE_ROLES),
             ("POST", "/ide/workspaces/{workspace_id}/security/incidents"): (f"/ide/workspaces/{ws_id}/security/incidents", {"title": "sec alert", "severity": "low", "trigger_type": "manual"}, WRITE_CAPABLE_ROLES),
             ("PATCH", "/ide/workspaces/{workspace_id}/security/incidents/{incident_id}"): (f"/ide/workspaces/{ws_id}/security/incidents/inc-nonexistent", {"next_stage": "contained"}, WRITE_CAPABLE_ROLES),
