@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -91,7 +92,7 @@ async def stage_patch_set(
     import difflib
     import hashlib
 
-    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller.user_id, db)
+    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller, db, require_write=True)
     staged_items: list[dict[str, Any]] = []
     highest_risk = "low"
 
@@ -184,6 +185,9 @@ async def apply_staged_patch_set(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    from app.services.tenancy import authorize_mutation
+
+    await authorize_mutation(caller, db)
     patch_set = await db.scalar(
         select(StagedPatchSet).where(
             StagedPatchSet.id == patch_id,
@@ -193,7 +197,7 @@ async def apply_staged_patch_set(
     if not patch_set:
         raise HTTPException(status_code=404, detail="Staged patch set not found")
 
-    ws, agent_id = await resolve_workspace_and_agent(patch_set.workspace_id, caller.user_id, db)
+    ws, agent_id = await resolve_workspace_and_agent(patch_set.workspace_id, caller, db, require_write=True)
     rejected = set(body.rejected_paths or [])
     items = [dict(i) for i in (patch_set.items_json or [])]
 
@@ -222,6 +226,7 @@ async def apply_staged_patch_set(
         rel = item["path"]
         prev_exists = True
         prev_content = ""
+        prev_sha256 = hashlib.sha256(b"").hexdigest()
         try:
             current = await agent_gateway.call_tool(
                 agent_id,
@@ -230,20 +235,34 @@ async def apply_staged_patch_set(
                 timeout=20.0,
             )
             prev_content = str(current.get("content") or "")
+            prev_sha256 = str(
+                current.get("sha256") or hashlib.sha256(prev_content.encode("utf-8")).hexdigest()
+            )
         except HTTPException:
             prev_exists = False
 
-        if not any(s.get("path") == rel for s in rollback_snapshot):
-            rollback_snapshot.append(
-                {"path": rel, "existed": prev_exists, "previous_content": prev_content}
-            )
-
-        await agent_gateway.call_tool(
+        write_res = await agent_gateway.call_tool(
             agent_id,
             "write_file",
-            {"root_path": ws.root_path, "path": rel, "content": str(item["proposed_content"])},
+            {
+                "root_path": ws.root_path,
+                "path": rel,
+                "content": str(item["proposed_content"]),
+                "expected_sha256": prev_sha256,
+            },
             timeout=30.0,
         )
+        if not any(s.get("path") == rel for s in rollback_snapshot):
+            rollback_snapshot.append(
+                {
+                    "path": rel,
+                    "existed": prev_exists,
+                    "previous_content": prev_content,
+                    "previous_sha256": prev_sha256,
+                    "after_sha256": write_res.get("sha256"),
+                    "snapshot_id": write_res.get("snapshot_id"),
+                }
+            )
         item["status"] = "applied"
         applied_paths.append(rel)
 
@@ -271,6 +290,9 @@ async def rollback_staged_patch_set(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    from app.services.tenancy import authorize_mutation
+
+    await authorize_mutation(caller, db)
     patch_set = await db.scalar(
         select(StagedPatchSet).where(
             StagedPatchSet.id == patch_id,
@@ -279,16 +301,36 @@ async def rollback_staged_patch_set(
     )
     if not patch_set:
         raise HTTPException(status_code=404, detail="Staged patch set not found")
-    ws, agent_id = await resolve_workspace_and_agent(patch_set.workspace_id, caller.user_id, db)
+    ws, agent_id = await resolve_workspace_and_agent(patch_set.workspace_id, caller, db, require_write=True)
 
     snapshots = list(patch_set.rollback_snapshot_json or [])
     for snap in reversed(snapshots):
         rel = str(snap["path"])
+        snap_id = snap.get("snapshot_id")
+        if snap_id:
+            try:
+                rb = await agent_gateway.call_tool(
+                    agent_id,
+                    "rollback_snapshot",
+                    {"root_path": ws.root_path, "snapshot_id": snap_id, "path": rel},
+                    timeout=30.0,
+                )
+                if isinstance(rb, dict) and rb.get("rolled_back") is True:
+                    continue
+            except HTTPException:
+                pass
         if snap.get("existed"):
+            write_args: dict[str, Any] = {
+                "root_path": ws.root_path,
+                "path": rel,
+                "content": str(snap.get("previous_content", "")),
+            }
+            if snap.get("after_sha256"):
+                write_args["expected_sha256"] = snap["after_sha256"]
             await agent_gateway.call_tool(
                 agent_id,
                 "write_file",
-                {"root_path": ws.root_path, "path": rel, "content": str(snap.get("previous_content", ""))},
+                write_args,
                 timeout=30.0,
             )
         else:

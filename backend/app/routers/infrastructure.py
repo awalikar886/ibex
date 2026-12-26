@@ -21,7 +21,7 @@ from app.models import (
     WorkspaceBudgetRecord,
 )
 from app.services.event_bus import event_bus
-from app.services.tenancy import resolve_workspace_for_caller
+from app.services.tenancy import authorize_mutation, resolve_workspace_for_caller
 from app.telemetry import telemetry_store
 from hermes.distributed import (
     ALL_AGENT_POOLS,
@@ -276,7 +276,8 @@ async def register_distributed_worker(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     if body.pool_role not in ALL_AGENT_POOLS:
         raise HTTPException(status_code=400, detail=f"Invalid pool_role `{body.pool_role}`")
     row = await db.scalar(
@@ -330,7 +331,8 @@ async def schedule_and_enqueue_task(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     idem = body.idempotency_key or make_idempotency_key(ws.id, body.title, body.pool_role)
 
     existing = await db.scalar(
@@ -445,7 +447,8 @@ async def mutate_distributed_task(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     row = await db.scalar(
         select(DistributedTaskRecord).where(
             DistributedTaskRecord.id == task_id,
@@ -483,7 +486,8 @@ async def provision_cloud_environment(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     policy = await db.scalar(select(SecurityPolicyRecord).where(SecurityPolicyRecord.workspace_id == ws.id))
     profile = policy.sandbox_profile if policy else "strict_sandbox"
     if profile == "isolated_audit":
@@ -522,7 +526,8 @@ async def operate_cloud_environment(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     env = await db.scalar(
         select(CloudEnvironmentRecord).where(
             CloudEnvironmentRecord.id == env_id,
@@ -565,7 +570,8 @@ async def update_workspace_budget(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     budget = await _get_or_create_budget(db, ws.id)
     budget.monthly_limit_usd = body.monthly_limit_usd
     budget.hard_enforce = body.hard_enforce
@@ -588,7 +594,8 @@ async def check_workspace_sync_conflicts(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     result = detect_workspace_sync_conflicts(body.local_manifest, body.remote_manifest, body.base_manifest)
     return {"workspace_id": ws.id, **result}
 

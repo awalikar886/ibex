@@ -438,7 +438,7 @@ class BackendRouterClient:
                             messages=messages,
                             tools=tools,
                             temperature=temperature,
-                            stream_callback=cb if not tools else None,
+                            stream_callback=cb,
                             timeout_seconds=timeout_seconds,
                         )
                         latency_ms = (time.perf_counter() - started) * 1000.0
@@ -501,7 +501,7 @@ class BackendRouterClient:
                                     "tokens_per_sec": tps,
                                     "prompt_tokens": response.prompt_tokens,
                                     "completion_tokens": response.completion_tokens,
-                                    "streamed": bool(cb and not tools),
+                                    "streamed": bool(cb),
                                 },
                             )
                         )

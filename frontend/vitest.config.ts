@@ -15,11 +15,11 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "html"],
       include: [
-        "src/app/api/preferences/route.ts",
-        "src/app/api/tasks/route.ts",
-        "src/app/api/billing/webhook/route.ts",
-        "src/components/auth/sign-in.tsx",
-        "src/components/auth/sign-up.tsx",
+        "src/app/api/ide/[...path]/route.ts",
+        "src/app/api/ide/ws-token/route.ts",
+        "src/lib/backend-auth.ts",
+        "src/hooks/use-hermes-stream.ts",
+        "src/components/ide/ide-workbench.tsx",
       ],
       thresholds: {
         lines: 60,

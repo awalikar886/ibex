@@ -1,0 +1,25 @@
+{
+  "benchmark": "phase6_vector_hnsw_measurement",
+  "num_vectors_in_memory": 2000,
+  "embedding_dim": 128,
+  "queries": 40,
+  "brute_force_avg_ms": 0.0433,
+  "brute_force_p95_ms": 0.0847,
+  "hnsw_build_ms": 172.27,
+  "hnsw_params": {
+    "m": 16,
+    "ef_construction": 64,
+    "ef_search": 64,
+    "opclass": "vector_cosine_ops"
+  },
+  "hnsw_query_avg_ms": 1.8769,
+  "hnsw_query_p95_ms": 2.9632,
+  "sqlite_store_300chunks_avg_ms": 24.039,
+  "sqlite_store_300chunks_p95_ms": 22.2938,
+  "recommended_pgvector_dims": [
+    128,
+    384,
+    768,
+    1536
+  ]
+}

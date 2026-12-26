@@ -431,7 +431,7 @@ class ApprovalCoordinator:
             approval.decision_note = note
             approval.decided_at = now
 
-        run = await db.get(AgentRun, approval.run_id)
+        run = (await db.get(AgentRun, approval.run_id)) if approval.run_id else None
         if run and run.status == "waiting_approval":
             run.status = "running" if approval.status == "approved" else run.status
 

@@ -66,11 +66,21 @@ async def test_autonomous_workflow_with_approval_and_git_rollback(client, tmp_pa
             json={"name": "SampleRepo2", "root_path": str(repo), "agent_id": agent_id},
         ).json()
 
-        # Write a change through workspace endpoint, verify git_diff, then rollback
+        # Read file sha256 then write a change through workspace endpoint, verify git_diff, then rollback
+        r_res = client.get(
+            f"/ide/workspaces/{ws2['id']}/file",
+            headers=headers,
+            params={"path": "hello.py"},
+        )
+        assert r_res.status_code == 200
         w_res = client.put(
             f"/ide/workspaces/{ws2['id']}/file",
             headers=headers,
-            json={"path": "hello.py", "content": "def greet():\n    return 'broken'\n"},
+            json={
+                "path": "hello.py",
+                "content": "def greet():\n    return 'broken'\n",
+                "expected_sha256": r_res.json()["sha256"],
+            },
         )
         assert w_res.status_code == 200
 
@@ -78,10 +88,20 @@ async def test_autonomous_workflow_with_approval_and_git_rollback(client, tmp_pa
         assert diff_res.status_code == 200
         assert "+    return 'broken'" in diff_res.json()["diff"]
 
-        rb_res = client.post(
+        rb_parked = client.post(
             f"/ide/workspaces/{ws2['id']}/git/rollback",
             headers=headers,
             json={"paths": ["hello.py"]},
         )
+        assert rb_parked.status_code == 200
+        nonce = rb_parked.json()["nonce"]
+        local_client.policy_gate.confirm_local(nonce)
+
+        rb_res = client.post(
+            f"/ide/workspaces/{ws2['id']}/git/rollback",
+            headers=headers,
+            json={"paths": ["hello.py"], "confirmation_nonce": nonce},
+        )
         assert rb_res.status_code == 200
+        assert rb_res.json().get("rolled_back") is True
         assert (repo / "hello.py").read_text(encoding="utf-8").strip().endswith("'hi'")

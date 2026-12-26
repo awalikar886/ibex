@@ -76,7 +76,7 @@ async def test_all_local_agent_file_search_shell_and_git_tools(tmp_path: Path):
     )
     assert "return a - b" in rf["content"]
 
-    # apply_patch + search_code
+    # apply_patch + search_code (with strict expected_sha256)
     patch_res = await client.dispatch_tool(
         "apply_patch",
         {
@@ -84,6 +84,7 @@ async def test_all_local_agent_file_search_shell_and_git_tools(tmp_path: Path):
             "path": "src/calc.py",
             "target_text": "return a - b",
             "replacement_text": "return a + b",
+            "expected_sha256": rf["sha256"],
         },
     )
     assert patch_res["applied_edits"] == 1
@@ -111,6 +112,7 @@ async def test_all_local_agent_file_search_shell_and_git_tools(tmp_path: Path):
             "root_path": str(repo),
             "path": "src/calc.py",
             "content": "def add(a, b):\n    return a + b + 0\n",
+            "expected_sha256": patch_res["sha256"],
         },
     )
     gd = await client.dispatch_tool("git_diff", {"root_path": str(repo)})
@@ -125,9 +127,20 @@ async def test_all_local_agent_file_search_shell_and_git_tools(tmp_path: Path):
             "content": "from src.calc import add\ndef test_add():\n    assert add(2, 3) == 5\n",
         },
     )
-    cmd_res = await client.dispatch_tool(
+    # Restricted run_command parks awaiting local confirmation, then runs once confirmed locally
+    parked = await client.dispatch_tool(
         "run_command",
         {"root_path": str(repo), "command": "python -c \"print('hello-agent')\""},
+    )
+    assert parked["confirmation_required"] is True
+    client.policy_gate.confirm_local(parked["nonce"])
+    cmd_res = await client.dispatch_tool(
+        "run_command",
+        {
+            "root_path": str(repo),
+            "command": "python -c \"print('hello-agent')\"",
+            "confirmation_nonce": parked["nonce"],
+        },
     )
     assert cmd_res["exit_code"] == 0
     assert "hello-agent" in cmd_res["stdout"]
@@ -145,7 +158,7 @@ async def test_all_local_agent_file_search_shell_and_git_tools(tmp_path: Path):
     assert watch_res["watching"] is True
     client.watcher.stop_all()
 
-    # browse_directories + authorize_folder
+    # browse_directories + local dialog pick_folder (remote authorize_folder is disabled)
     drives = await client.dispatch_tool("browse_directories", {"path": ""})
     assert len(drives["entries"]) >= 1
     sub = await client.dispatch_tool("browse_directories", {"path": str(tmp_path)})
@@ -153,8 +166,14 @@ async def test_all_local_agent_file_search_shell_and_git_tools(tmp_path: Path):
 
     extra_dir = tmp_path / "extra_project"
     extra_dir.mkdir()
-    auth_res = await client.dispatch_tool("authorize_folder", {"folder": str(extra_dir)})
-    assert str(extra_dir.resolve()) in auth_res["authorized_folders"]
+    with pytest.raises(ValueError, match="Unknown local agent tool"):
+        await client.dispatch_tool("authorize_folder", {"folder": str(extra_dir)})
+
+    from unittest.mock import patch
+
+    with patch("agent.ws_client.pick_folder_native", return_value={"path": str(extra_dir), "cancelled": False}):
+        picked = await client.dispatch_tool("pick_folder", {})
+    assert str(extra_dir.resolve()) in picked["authorized_folders"]
 
 
 @pytest.mark.asyncio

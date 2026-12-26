@@ -15,11 +15,13 @@ from app.models import (
     KnowledgeGraphNode,
 )
 from app.observability import log_event
+from app.services.agent_gateway import agent_gateway
 from app.services.event_bus import event_bus
 from app.services.vector_store import vector_store
 from app.telemetry import PerformanceSpan, telemetry_store
 from hermes.intelligence.cache import get_or_update_cached_index, intelligence_cache
 from hermes.intelligence.embeddings import get_embedding_backend
+from hermes.intelligence.onboarding import is_sensitive_file
 
 _ACTIVE_INDEX_TASKS: dict[str, asyncio.Task[None]] = {}
 _WORKSPACE_LOCKS: dict[str, asyncio.Lock] = {}
@@ -30,6 +32,7 @@ async def sync_workspace_intelligence(
     workspace_id: str,
     user_id: str,
     root_path: str,
+    agent_id: str | None = None,
     trigger: str = "manual",
     embedding_model: str = "Xenova/bge-small-en-v1.5",
     force_rescan: bool = False,
@@ -40,7 +43,8 @@ async def sync_workspace_intelligence(
         started_perf = asyncio.get_running_loop().time()
         factory = get_session_factory()
         root = Path(root_path)
-        if not root.exists() or not root.is_dir():
+        use_agent_scan = bool(agent_id and agent_gateway.is_online(agent_id))
+        if not use_agent_scan and (not root.exists() or not root.is_dir()):
             raise FileNotFoundError(f"Workspace directory not accessible: {root_path}")
 
         async with factory() as db:
@@ -60,25 +64,91 @@ async def sync_workspace_intelligence(
         try:
             backend = get_embedding_backend(embedding_model)
 
-            def _run_cpu_indexing() -> tuple[Any, dict[str, Any], Any]:
-                idx, _hit = get_or_update_cached_index(
-                    workspace_id,
-                    root,
-                    force_rescan=force_rescan,
-                    embedding_model=backend.model_id,
+            if use_agent_scan and agent_id:
+                known_hashes = (
+                    {} if force_rescan else intelligence_cache.get_known_hashes(workspace_id, root_path)
                 )
-                overview, _ = intelligence_cache.get_or_update_onboarding(workspace_id, root, force=force_rescan)
-                kg = intelligence_cache.get_or_build_graph(
-                    workspace_id,
-                    root,
-                    index=idx,
-                    onboarding=overview,
-                    force=force_rescan or idx.last_changes.get("updated", 0) > 0,
-                )
-                return idx, overview, kg
+                if not known_hashes and not force_rescan:
+                    async with factory() as db:
+                        rows = (
+                            await db.execute(
+                                select(CodeChunkRecord.file_path, CodeChunkRecord.content_hash).where(
+                                    CodeChunkRecord.workspace_id == workspace_id
+                                )
+                            )
+                        ).all()
+                        for fp, chash in rows:
+                            if fp and chash and fp not in known_hashes:
+                                known_hashes[str(fp)] = str(chash)
 
-            # Run synchronous AST + ONNX encoding off the event loop so HTTP requests never stall
-            idx, _overview, kg = await asyncio.to_thread(_run_cpu_indexing)
+                scan_res = await agent_gateway.call_tool(
+                    agent_id,
+                    "scan_manifest",
+                    {"root_path": root_path, "known_hashes": known_hashes},
+                    timeout=60.0,
+                )
+                manifest = [
+                    item
+                    for item in (scan_res.get("manifest") or [])
+                    if isinstance(item, dict)
+                    and item.get("path")
+                    and not is_sensitive_file(str(item["path"]))
+                ]
+                changed_paths = [
+                    str(item["path"])
+                    for item in manifest
+                    if force_rescan or known_hashes.get(str(item["path"])) != str(item.get("sha256") or "")
+                ]
+                uploaded_files: dict[str, str] = {}
+                if changed_paths:
+                    batch_res = await agent_gateway.call_tool(
+                        agent_id,
+                        "read_files_batch",
+                        {"root_path": root_path, "paths": changed_paths},
+                        timeout=60.0,
+                    )
+                    for fitem in batch_res.get("files") or []:
+                        if isinstance(fitem, dict) and fitem.get("path") and not is_sensitive_file(str(fitem["path"])):
+                            uploaded_files[str(fitem["path"])] = str(fitem.get("content") or "")
+
+                def _run_agent_manifest_indexing() -> tuple[Any, Any]:
+                    idx, _ = intelligence_cache.update_index_from_agent_manifest(
+                        workspace_id,
+                        root_path,
+                        manifest=manifest,
+                        uploaded_files=uploaded_files,
+                        embedding_model=backend.model_id,
+                    )
+                    kg = intelligence_cache.get_or_build_graph(
+                        workspace_id,
+                        root_path,
+                        index=idx,
+                        onboarding={},
+                        force=force_rescan or idx.last_changes.get("updated", 0) > 0,
+                    )
+                    return idx, kg
+
+                idx, kg = await asyncio.to_thread(_run_agent_manifest_indexing)
+            else:
+                def _run_cpu_indexing() -> tuple[Any, dict[str, Any], Any]:
+                    idx, _hit = get_or_update_cached_index(
+                        workspace_id,
+                        root,
+                        force_rescan=force_rescan,
+                        embedding_model=backend.model_id,
+                    )
+                    overview, _ = intelligence_cache.get_or_update_onboarding(workspace_id, root, force=force_rescan)
+                    kg = intelligence_cache.get_or_build_graph(
+                        workspace_id,
+                        root,
+                        index=idx,
+                        onboarding=overview,
+                        force=force_rescan or idx.last_changes.get("updated", 0) > 0,
+                    )
+                    return idx, overview, kg
+
+                # Run synchronous AST + ONNX encoding off the event loop so HTTP requests never stall
+                idx, _overview, kg = await asyncio.to_thread(_run_cpu_indexing)
 
             changes = idx.last_changes
             removed_and_renamed_old = list(changes.get("removed") or []) + [
@@ -208,6 +278,7 @@ def schedule_background_indexing(
     workspace_id: str,
     user_id: str,
     root_path: str,
+    agent_id: str | None = None,
     trigger: str = "watcher",
     embedding_model: str = "Xenova/bge-small-en-v1.5",
 ) -> None:
@@ -221,6 +292,7 @@ def schedule_background_indexing(
                 workspace_id=workspace_id,
                 user_id=user_id,
                 root_path=root_path,
+                agent_id=agent_id,
                 trigger=trigger,
                 embedding_model=embedding_model,
             )
@@ -248,11 +320,12 @@ async def recover_stalled_indexing_jobs() -> list[str]:
             job.completed_at = datetime.now(timezone.utc)
             recovered.append(job.id)
             ws = await db.get(IdeWorkspace, job.workspace_id)
-            if ws and Path(ws.root_path).exists():
+            if ws and (Path(ws.root_path).exists() or (ws.agent_id and agent_gateway.is_online(ws.agent_id))):
                 schedule_background_indexing(
                     workspace_id=ws.id,
                     user_id=ws.user_id,
                     root_path=ws.root_path,
+                    agent_id=ws.agent_id,
                     trigger="startup_recovery",
                     embedding_model=job.embedding_model or "Xenova/bge-small-en-v1.5",
                 )

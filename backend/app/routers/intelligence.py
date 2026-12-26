@@ -25,6 +25,7 @@ from app.models import (
 from app.routers.workspaces import resolve_workspace_and_agent
 from app.services.agent_gateway import agent_gateway
 from app.services.indexing_service import schedule_background_indexing, sync_workspace_intelligence
+from app.services.tenancy import authorize_mutation
 from app.services.vector_store import vector_store
 from app.telemetry import PerformanceSpan, telemetry_store
 from hermes.intelligence import (
@@ -238,9 +239,11 @@ async def search_workspace_hybrid(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     root = Path(ws.root_path)
-    if not root.exists():
+    agent_online = bool(ws.agent_id and agent_gateway.is_online(ws.agent_id))
+    if not agent_online and not root.exists():
         raise HTTPException(status_code=400, detail="Workspace directory not accessible")
     started = time.perf_counter()
     emb_model = body.embedding_model or "Xenova/bge-small-en-v1.5"
@@ -298,15 +301,18 @@ async def sync_workspace_index_endpoint(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     root = Path(ws.root_path)
-    if not root.exists():
+    agent_online = bool(ws.agent_id and agent_gateway.is_online(ws.agent_id))
+    if not agent_online and not root.exists():
         raise HTTPException(status_code=400, detail="Workspace directory not accessible")
     if body.background:
         schedule_background_indexing(
             workspace_id=ws.id,
             user_id=caller.user_id,
             root_path=ws.root_path,
+            agent_id=ws.agent_id,
             trigger="manual_async",
             embedding_model=body.embedding_model,
         )
@@ -315,6 +321,7 @@ async def sync_workspace_index_endpoint(
         workspace_id=ws.id,
         user_id=caller.user_id,
         root_path=ws.root_path,
+        agent_id=ws.agent_id,
         trigger="manual",
         embedding_model=body.embedding_model,
         force_rescan=body.force,
@@ -377,9 +384,11 @@ async def analyze_workspace_graph_impact(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     root = Path(ws.root_path)
-    if not root.exists():
+    agent_online = bool(ws.agent_id and agent_gateway.is_online(ws.agent_id))
+    if not agent_online and not root.exists():
         raise HTTPException(status_code=400, detail="Workspace directory not accessible")
     idx, _ = get_or_update_cached_index(ws.id, root)
     overview, _ = intelligence_cache.get_or_update_onboarding(ws.id, root)
@@ -396,7 +405,8 @@ async def get_workspace_graph_summary(
 ) -> dict[str, Any]:
     ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
     root = Path(ws.root_path)
-    if not root.exists():
+    agent_online = bool(ws.agent_id and agent_gateway.is_online(ws.agent_id))
+    if not agent_online and not root.exists():
         raise HTTPException(status_code=400, detail="Workspace directory not accessible")
     idx, _ = get_or_update_cached_index(ws.id, root)
     overview, _ = intelligence_cache.get_or_update_onboarding(ws.id, root)
@@ -414,9 +424,11 @@ async def build_workspace_context_package(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     root = Path(ws.root_path)
-    if not root.exists():
+    agent_online = bool(ws.agent_id and agent_gateway.is_online(ws.agent_id))
+    if not agent_online and not root.exists():
         raise HTTPException(status_code=400, detail="Workspace directory not accessible")
     emb_model = body.embedding_model or "Xenova/bge-small-en-v1.5"
     idx, _ = get_or_update_cached_index(ws.id, root, embedding_model=emb_model)
@@ -482,7 +494,7 @@ async def trigger_browser_verification(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    _, agent_id = await resolve_workspace_and_agent(workspace_id, caller.user_id, db)
+    _, agent_id = await resolve_workspace_and_agent(workspace_id, caller, db, require_write=True)
     res = await agent_gateway.call_tool(
         agent_id,
         "browser_test",
@@ -642,7 +654,7 @@ async def create_workspace_memory(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await _get_owned_workspace(workspace_id, caller.user_id, db)
+    await authorize_mutation(caller, db, workspace_id=workspace_id)
     safe_title = redact_secrets(body.title)[:200]
     safe_content = redact_secrets(body.content)[:4000]
     digest = content_digest(safe_title, safe_content)
@@ -696,9 +708,12 @@ async def correct_memory_entry(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     target = await db.scalar(
         select(MemoryEntry).where(MemoryEntry.id == memory_id, MemoryEntry.user_id == caller.user_id)
     )
+    if target and target.workspace_id:
+        await authorize_mutation(caller, db, workspace_id=target.workspace_id)
     if not target:
         raise HTTPException(status_code=404, detail="Memory entry not found")
 
@@ -748,7 +763,7 @@ async def consolidate_workspace_memory(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await _get_owned_workspace(workspace_id, caller.user_id, db)
+    await authorize_mutation(caller, db, workspace_id=workspace_id)
     rows = (
         await db.scalars(
             select(MemoryEntry).where(
@@ -813,9 +828,12 @@ async def delete_memory_entry(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
+    await authorize_mutation(caller, db)
     row = await db.scalar(
         select(MemoryEntry).where(MemoryEntry.id == memory_id, MemoryEntry.user_id == caller.user_id)
     )
+    if row and row.workspace_id:
+        await authorize_mutation(caller, db, workspace_id=row.workspace_id)
     if not row:
         raise HTTPException(status_code=404, detail="Memory entry not found")
     await db.delete(row)

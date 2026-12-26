@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     )
 
     app_env: str = "development"
+    allow_insecure_dev_secrets: bool = False
     host: str = "0.0.0.0"
     port: int = 8000
 
@@ -47,6 +48,7 @@ class Settings(BaseSettings):
     provider_encryption_key: str = ""
     frontend_origin: str = "http://localhost:3107"
     cors_origins: str = ""
+    public_ws_url: str = ""
 
     hermes_service_url: str = "http://localhost:8010"
     hermes_internal_secret: str = "dev-hermes-internal-secret"
@@ -88,15 +90,46 @@ class Settings(BaseSettings):
         return origins
 
     def validate_runtime_security(self) -> None:
-        """Fail closed when mandatory security configuration is unsafe in production."""
+        """Fail closed when mandatory security configuration is unsafe or uses default secrets."""
         if not self.backend_auth_secret.strip():
             raise ConfigurationSecurityError("BACKEND_AUTH_SECRET must not be empty.")
+        if self.is_production and self.allow_insecure_dev_secrets:
+            raise ConfigurationSecurityError("ALLOW_INSECURE_DEV_SECRETS cannot be enabled in production.")
+
+        allow_dev_defaults = (not self.is_production) and bool(self.allow_insecure_dev_secrets)
+        secret = self.backend_auth_secret.strip()
+        if not allow_dev_defaults and (secret.lower() in _INSECURE_DEV_SECRETS or len(secret) < 32):
+            raise ConfigurationSecurityError(
+                "BACKEND_AUTH_SECRET uses a default or weak secret. Configure a random secret (>=32 chars) "
+                "or explicitly set ALLOW_INSECURE_DEV_SECRETS=true in non-production development."
+            )
+
+        if not allow_dev_defaults and not self.hermes_embedded:
+            h_secret = self.hermes_internal_secret.strip()
+            if h_secret.lower() in _INSECURE_DEV_SECRETS or len(h_secret) < 32:
+                raise ConfigurationSecurityError(
+                    "HERMES_INTERNAL_SECRET must be a non-default >=32 char secret when HERMES_EMBEDDED=false "
+                    "(or set ALLOW_INSECURE_DEV_SECRETS=true in non-production development)."
+                )
+
+        db_lower = self.database_url.lower()
+        if not allow_dev_defaults and "hermes_dev_password" in db_lower:
+            raise ConfigurationSecurityError(
+                "DATABASE_URL uses default password 'hermes_dev_password'. Configure a non-default password "
+                "or explicitly set ALLOW_INSECURE_DEV_SECRETS=true in non-production development."
+            )
+
         if not self.is_production:
+            ws_cfg = self.public_ws_url.strip()
+            if ws_cfg and not (ws_cfg.startswith("ws://") or ws_cfg.startswith("wss://")):
+                raise ConfigurationSecurityError("PUBLIC_WS_URL must start with ws:// or wss:// when set.")
             return
 
         problems: list[str] = []
-        secret = self.backend_auth_secret.strip()
-        if secret in _INSECURE_DEV_SECRETS or len(secret) < 32:
+        ws_cfg = self.public_ws_url.strip()
+        if ws_cfg and not (ws_cfg.startswith("ws://") or ws_cfg.startswith("wss://")):
+            problems.append("PUBLIC_WS_URL must start with ws:// or wss:// when configured.")
+        if secret.lower() in _INSECURE_DEV_SECRETS or len(secret) < 32:
             problems.append("BACKEND_AUTH_SECRET must be a random non-default secret of at least 32 chars in production.")
 
         if not self.provider_encryption_key.strip():
@@ -104,10 +137,9 @@ class Settings(BaseSettings):
 
         if not self.hermes_embedded:
             h_secret = self.hermes_internal_secret.strip()
-            if h_secret in _INSECURE_DEV_SECRETS or len(h_secret) < 32:
+            if h_secret.lower() in _INSECURE_DEV_SECRETS or len(h_secret) < 32:
                 problems.append("HERMES_INTERNAL_SECRET must be a non-default >=32 char secret in production.")
 
-        db_lower = self.database_url.lower()
         if "hermes_dev_password" in db_lower:
             problems.append("DATABASE_URL uses default development password 'hermes_dev_password' in production.")
         if db_lower.startswith("sqlite"):

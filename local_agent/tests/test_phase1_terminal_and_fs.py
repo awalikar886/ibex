@@ -46,13 +46,18 @@ async def test_module2_shell_timeout_cancellation_and_output_cap(tmp_path: Path)
     sb = PathSandbox([str(tmp_path)])
     import sys
 
-    # Output cap truncation & sanitized env verification
+    # Default allow_high_risk=False must reject restricted/high-risk commands automatically
+    with pytest.raises(PermissionError):
+        await run_command(sb, str(tmp_path), "echo ok && whoami")
+
+    # Output cap truncation & sanitized env verification (explicit allow_high_risk for test subprocess)
     res = await run_command(
         sb,
         str(tmp_path),
         f'"{sys.executable}" -c "import os; print(os.environ.get(\'BACKEND_AUTH_SECRET\', \'CLEAN\')); print(\'A\' * 2000)"',
         timeout_seconds=10,
         max_output_bytes=256,
+        allow_high_risk=True,
     )
     assert res["exit_code"] == 0
     assert len(res["stdout"]) <= 260
@@ -67,6 +72,7 @@ async def test_module2_shell_timeout_cancellation_and_output_cap(tmp_path: Path)
             f'"{sys.executable}" -c "import time; time.sleep(15)"',
             timeout_seconds=30,
             cancel_event=cancel_ev,
+            allow_high_risk=True,
         )
     )
     await asyncio.sleep(0.3)

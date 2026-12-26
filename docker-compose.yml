@@ -32,6 +32,90 @@ services:
       timeout: 5s
       retries: 10
 
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: hermes-ide-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      ALLOW_INSECURE_DEV_SECRETS: ${ALLOW_INSECURE_DEV_SECRETS:-false}
+      HOST: 0.0.0.0
+      PORT: 8000
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-hermes}:${POSTGRES_PASSWORD:-hermes_dev_password}@postgres:5432/${POSTGRES_DB:-hermes_ide}
+      REDIS_URL: redis://redis:6379/0
+      BACKEND_AUTH_SECRET: ${BACKEND_AUTH_SECRET:?Set BACKEND_AUTH_SECRET (>=32 chars)}
+      HERMES_INTERNAL_SECRET: ${HERMES_INTERNAL_SECRET:-${BACKEND_AUTH_SECRET}}
+      PROVIDER_ENCRYPTION_KEY: ${PROVIDER_ENCRYPTION_KEY:-}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3107}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3107}
+      PUBLIC_WS_URL: ${PUBLIC_WS_URL:-ws://localhost:8000}
+      HERMES_EMBEDDED: "true"
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  frontend-migrate:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      target: migrator
+    container_name: hermes-ide-frontend-migrate
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-hermes}:${POSTGRES_PASSWORD:-hermes_dev_password}@postgres:5432/${POSTGRES_DB:-hermes_ide}?schema=public
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      target: runner
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3107}
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost:8000}
+        NEXT_PUBLIC_SELF_HOST: ${NEXT_PUBLIC_SELF_HOST:-true}
+    container_name: hermes-ide-frontend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      frontend-migrate:
+        condition: service_completed_successfully
+      backend:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-hermes}:${POSTGRES_PASSWORD:-hermes_dev_password}@postgres:5432/${POSTGRES_DB:-hermes_ide}?schema=public
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3107}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET (>=32 chars)}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3107}
+      NEXT_PUBLIC_SELF_HOST: ${NEXT_PUBLIC_SELF_HOST:-true}
+      BACKEND_INTERNAL_URL: http://backend:8000
+      BACKEND_AUTH_SECRET: ${BACKEND_AUTH_SECRET:?Set BACKEND_AUTH_SECRET (>=32 chars)}
+      NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost:8000}
+    ports:
+      - "${FRONTEND_PORT:-3107}:3107"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3107/api/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
 volumes:
   postgres_data:
   redis_data:

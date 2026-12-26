@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,22 +10,29 @@ from app.db import get_db
 from app.models import LocalAgentDevice
 from app.schemas.ide import AgentCreateIn, AgentCreateOut, AgentOut
 from app.services.agent_gateway import agent_gateway
+from app.services.tenancy import authorize_mutation
 
 router = APIRouter(prefix="/ide/agents", tags=["local-agents"])
 
 
-class AgentFoldersUpdateIn(BaseModel):
-    authorized_folders: list[str]
-
-
-def _serialize_agent(device: LocalAgentDevice) -> AgentOut:
-    online = agent_gateway.is_online(device.id)
+async def _serialize_agent_async(device: LocalAgentDevice) -> AgentOut:
     live = agent_gateway.get_agent(device.id)
+    redis_info = None if live else await agent_gateway.get_redis_agent(device.id)
+    online = bool(live or redis_info)
+    folders = (
+        live.authorized_folders
+        if live and live.authorized_folders
+        else (
+            redis_info.get("authorized_folders")
+            if redis_info and redis_info.get("authorized_folders")
+            else (device.authorized_folders or [])
+        )
+    )
     return AgentOut(
         id=device.id,
         name=device.name,
         token_prefix=device.token_prefix,
-        authorized_folders=live.authorized_folders if live and live.authorized_folders else (device.authorized_folders or []),
+        authorized_folders=folders,
         status="online" if online else "offline",
         hostname=device.hostname,
         os_info=device.os_info,
@@ -48,7 +54,7 @@ async def list_agents(
             .order_by(LocalAgentDevice.created_at.desc())
         )
     ).all()
-    return [_serialize_agent(row) for row in rows]
+    return [await _serialize_agent_async(row) for row in rows]
 
 
 @router.get("/browse")
@@ -73,19 +79,30 @@ async def browse_local_folders(
 @router.post("/pick-folder")
 async def pick_local_folder(
     caller: AuthenticatedCaller = Depends(require_caller),
+    db: AsyncSession = Depends(get_db),
 ) -> dict:
+    await authorize_mutation(caller, db)
     live = agent_gateway.find_user_agent(caller.user_id)
     if not live:
         raise HTTPException(
             status_code=503,
             detail="Windows Local Agent is offline. Start the local agent to open the folder picker.",
         )
-    return await agent_gateway.call_tool(
+    await authorize_mutation(caller, db, agent_id=live.agent_id, require_agent=True)
+    res = await agent_gateway.call_tool(
         live.agent_id,
         "pick_folder",
         {},
         timeout=120.0,
     )
+    updated_folders = res.get("authorized_folders")
+    if isinstance(updated_folders, list):
+        live.authorized_folders = updated_folders
+        dev = await db.get(LocalAgentDevice, live.agent_id)
+        if dev:
+            dev.authorized_folders = updated_folders
+            await db.commit()
+    return res
 
 
 @router.post("", response_model=AgentCreateOut)
@@ -94,6 +111,7 @@ async def create_agent_pairing(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> AgentCreateOut:
+    await authorize_mutation(caller, db)
     raw_token, token_hash, prefix = generate_agent_token()
     device = LocalAgentDevice(
         user_id=caller.user_id,
@@ -115,45 +133,18 @@ async def create_agent_pairing(
     )
 
 
-@router.post("/{agent_id}/folders", response_model=AgentOut)
-async def update_agent_folders(
-    agent_id: str,
-    body: AgentFoldersUpdateIn,
-    caller: AuthenticatedCaller = Depends(require_caller),
-    db: AsyncSession = Depends(get_db),
-) -> AgentOut:
-    device = await db.scalar(
-        select(LocalAgentDevice).where(
-            LocalAgentDevice.id == agent_id,
-            LocalAgentDevice.user_id == caller.user_id,
-        )
-    )
-    if not device or device.revoked_at is not None:
-        raise HTTPException(status_code=404, detail="Local agent not found")
-
-    device.authorized_folders = body.authorized_folders
-    await db.commit()
-    await db.refresh(device)
-    return _serialize_agent(device)
-
-
 @router.delete("/{agent_id}")
 async def revoke_agent(
     agent_id: str,
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    device = await db.scalar(
-        select(LocalAgentDevice).where(
-            LocalAgentDevice.id == agent_id,
-            LocalAgentDevice.user_id == caller.user_id,
-        )
-    )
-    if not device:
-        raise HTTPException(status_code=404, detail="Local agent not found")
+    auth = await authorize_mutation(caller, db, agent_id=agent_id)
+    device = auth.agent
+    assert device is not None
 
     device.revoked_at = datetime.now(timezone.utc)
     device.status = "revoked"
     await db.commit()
-    agent_gateway.unregister(device.id)
+    await agent_gateway.unregister_redis(device.id, caller.user_id)
     return {"status": "revoked", "id": device.id}

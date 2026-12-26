@@ -1,0 +1,268 @@
+{
+  "suite": "ibex_phase5_20task_eval",
+  "version": "1.0",
+  "total_tasks": 20,
+  "passed_tasks": 20,
+  "pass_rate": 1.0,
+  "avg_latency_ms": 130.91,
+  "p50_latency_ms": 64.82,
+  "p95_latency_ms": 108.47,
+  "tasks": [
+    {
+      "id": "T01",
+      "category": "bug_fix",
+      "passed": true,
+      "duration_ms": 61.64,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T02",
+      "category": "bug_fix",
+      "passed": true,
+      "duration_ms": 74.58,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T03",
+      "category": "refactor",
+      "passed": true,
+      "duration_ms": 73.68,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T04",
+      "category": "security",
+      "passed": true,
+      "duration_ms": 108.47,
+      "iterations_used": 1,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 0.8,
+      "worktree_status": null
+    },
+    {
+      "id": "T05",
+      "category": "security",
+      "passed": true,
+      "duration_ms": 67.81,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T06",
+      "category": "testing",
+      "passed": true,
+      "duration_ms": 75.5,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T07",
+      "category": "concurrency",
+      "passed": true,
+      "duration_ms": 60.25,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T08",
+      "category": "planning",
+      "passed": true,
+      "duration_ms": 41.69,
+      "iterations_used": 0,
+      "changed_files": [],
+      "tests_passed": null,
+      "verification_score": 0.5,
+      "worktree_status": null
+    },
+    {
+      "id": "T09",
+      "category": "documentation",
+      "passed": true,
+      "duration_ms": 64.82,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T10",
+      "category": "validation",
+      "passed": true,
+      "duration_ms": 53.97,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T11",
+      "category": "caching",
+      "passed": true,
+      "duration_ms": 75.19,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T12",
+      "category": "recovery",
+      "passed": true,
+      "duration_ms": 62.28,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T13",
+      "category": "database",
+      "passed": true,
+      "duration_ms": 76.13,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T14",
+      "category": "frontend",
+      "passed": true,
+      "duration_ms": 75.63,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T15",
+      "category": "tool_calling",
+      "passed": true,
+      "duration_ms": 34.05,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T16",
+      "category": "git_worktree",
+      "passed": true,
+      "duration_ms": 1465.28,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": "merged"
+    },
+    {
+      "id": "T17",
+      "category": "architecture",
+      "passed": true,
+      "duration_ms": 35.82,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T18",
+      "category": "self_repair",
+      "passed": true,
+      "duration_ms": 46.14,
+      "iterations_used": 1,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T19",
+      "category": "secret_guard",
+      "passed": true,
+      "duration_ms": 31.01,
+      "iterations_used": 0,
+      "changed_files": [],
+      "tests_passed": null,
+      "verification_score": 1.0,
+      "worktree_status": null
+    },
+    {
+      "id": "T20",
+      "category": "performance",
+      "passed": true,
+      "duration_ms": 34.23,
+      "iterations_used": 0,
+      "changed_files": [
+        "app.py"
+      ],
+      "tests_passed": true,
+      "verification_score": 1.0,
+      "worktree_status": null
+    }
+  ]
+}

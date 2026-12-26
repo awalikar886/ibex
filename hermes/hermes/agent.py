@@ -65,6 +65,7 @@ from hermes.types import (
     LLMResponse,
     ToolExecutor,
 )
+from hermes.worktree import WorktreeManager, WorktreeSession
 
 VALID_CAPABILITIES: set[str] = {
     "reasoning",
@@ -133,6 +134,7 @@ class HermesOrchestrator:
         max_parallel_subtasks: int = 3,
         execution_budget_seconds: float | None = None,
         embedding_model: str | None = None,
+        use_git_worktree: bool = True,
     ) -> None:
         self.llm = llm_client
         self.tools = tool_executor
@@ -150,6 +152,9 @@ class HermesOrchestrator:
         self.max_parallel_subtasks = max_parallel_subtasks
         self.execution_budget_seconds = execution_budget_seconds
         self.embedding_model = embedding_model
+        self.use_git_worktree = use_git_worktree
+        self._worktree_mgr = WorktreeManager()
+        self._active_worktree: WorktreeSession | None = None
         self._file_locks: dict[str, asyncio.Lock] = {}
 
     async def _say(self, content: str, model_id: str | None = None, provider_id: str | None = None) -> None:
@@ -189,8 +194,10 @@ class HermesOrchestrator:
         local_root = Path(root_path)
         onboarding: dict[str, Any] = {}
         scope_key = self.workspace_id or f"local:{root_path}"
-        index = CodebaseIndex(local_root if local_root.exists() else ".", workspace_id=self.workspace_id)
+        index = CodebaseIndex(local_root, workspace_id=self.workspace_id)
         kg = CodeKnowledgeGraph(workspace_id=self.workspace_id, repo_name=local_root.name or "repo")
+
+        manifest_res: dict[str, Any] | None = None
         if local_root.exists() and local_root.is_dir():
             # Incremental cached index, onboarding & Knowledge Graph strictly scoped by (workspace_id, root_path)
             index, _idx_hit = get_or_update_cached_index(
@@ -205,13 +212,71 @@ class HermesOrchestrator:
                 index=index,
                 onboarding=onboarding,
             )
+        else:
+            known_hashes = intelligence_cache.get_known_hashes(scope_key, local_root)
+            try:
+                manifest_res = await self.tools(
+                    "scan_manifest",
+                    {"known_hashes": known_hashes},
+                    None,
+                )
+            except Exception:
+                manifest_res = None
+
+            manifest_items = (
+                list(manifest_res.get("manifest") or [])
+                if isinstance(manifest_res, dict) and isinstance(manifest_res.get("manifest"), list)
+                else []
+            )
+            if manifest_items:
+                changed = [
+                    str(item["path"])
+                    for item in manifest_items
+                    if isinstance(item, dict)
+                    and item.get("path")
+                    and known_hashes.get(str(item["path"])) != str(item.get("sha256") or "")
+                ]
+                uploaded_files: dict[str, str] = {}
+                if changed:
+                    try:
+                        batch = await self.tools("read_files_batch", {"paths": changed}, None)
+                        for fitem in (batch.get("files") or []) if isinstance(batch, dict) else []:
+                            if isinstance(fitem, dict) and fitem.get("path"):
+                                uploaded_files[str(fitem["path"])] = str(fitem.get("content") or "")
+                    except Exception:
+                        pass
+                index, _ = intelligence_cache.update_index_from_agent_manifest(
+                    scope_key,
+                    local_root,
+                    manifest=manifest_items,
+                    uploaded_files=uploaded_files,
+                    embedding_model=self.embedding_model,
+                )
+                kg = intelligence_cache.get_or_build_graph(
+                    scope_key,
+                    local_root,
+                    index=index,
+                    onboarding=onboarding,
+                )
 
         # Invoke remote list_files and git_status RPCs concurrently so Windows Local Agent stays synced
         tree, git_st = await asyncio.gather(
             self.tools("list_files", {"max_depth": 3}, None),
             self.tools("git_status", {}, None),
         )
-        entries = tree.get("entries", [])
+        if (
+            not local_root.exists()
+            and not (isinstance(manifest_res, dict) and manifest_res.get("manifest"))
+            and (
+                not isinstance(tree, dict)
+                or "error" in tree
+                or (not tree.get("entries") and not git_st)
+            )
+        ):
+            raise FileNotFoundError(
+                f"Workspace path '{root_path}' does not exist locally and no accessible remote local-agent repository was returned."
+            )
+        entries = tree.get("entries", []) if isinstance(tree, dict) else []
         file_paths = [e["path"] for e in entries if e.get("type") == "file"][:150]
 
         meta_targets = [f for f in ("package.json", "pyproject.toml", "README.md", "DEVELOPMENT.md") if f in file_paths]
@@ -346,15 +411,41 @@ class HermesOrchestrator:
             lock_key = target_files[0]
             lock = self._file_locks.setdefault(lock_key, asyncio.Lock())
             async with lock:
-                result = await self.tools(tool_name, arguments, step_id)
+                call_args = dict(arguments)
+                if self._active_worktree is not None:
+                    call_args.setdefault("root_path", ctx.root_path)
+                if "expected_sha256" not in call_args:
+                    known_sha = ctx.index.file_hashes.get(lock_key)
+                    if not known_sha and tool_name == "apply_patch":
+                        try:
+                            rf_args: dict[str, Any] = {"path": lock_key}
+                            if self._active_worktree is not None:
+                                rf_args["root_path"] = ctx.root_path
+                            rf = await self.tools("read_file", rf_args, step_id)
+                            if isinstance(rf, dict) and rf.get("sha256"):
+                                known_sha = str(rf["sha256"])
+                        except Exception:
+                            known_sha = None
+                    if known_sha:
+                        call_args["expected_sha256"] = known_sha
+                result = await self.tools(tool_name, call_args, step_id)
                 if "error" not in result:
-                    path = result.get("path") or arguments.get("path")
+                    path = result.get("path") or call_args.get("path")
                     if path and path not in ctx.changed_files:
                         ctx.changed_files.append(path)
                     if result.get("diff") and path:
                         ctx.diffs_by_file[path] = result["diff"]
+                    if path and result.get("sha256"):
+                        ctx.index.file_hashes[path] = str(result["sha256"])
         else:
-            result = await self.tools(tool_name, arguments, step_id)
+            forward_args = dict(arguments)
+            if self._active_worktree is not None:
+                forward_args.setdefault("root_path", ctx.root_path)
+            result = await self.tools(tool_name, forward_args, step_id)
+            if tool_name == "read_file" and isinstance(result, dict) and result.get("sha256"):
+                rpath = str(result.get("path") or arguments.get("path") or "")
+                if rpath:
+                    ctx.index.file_hashes[rpath] = str(result["sha256"])
 
         loop = loop_detector.record_tool_call(tool_name, arguments, result)
         if loop.loop_detected:
@@ -503,6 +594,39 @@ class HermesOrchestrator:
     ) -> HermesOutcome:
         if self.check_control:
             await self.check_control()
+
+        wt_session: WorktreeSession | None = None
+        if self.use_git_worktree:
+            try:
+                wt_task_id = f"{self.workspace_id or 'task'}-{int(time.time() * 1000)}"
+                wt_session = await self._worktree_mgr.create(root_path, task_id=wt_task_id)
+            except Exception:
+                wt_session = None
+        self._active_worktree = wt_session
+        active_root = str(wt_session.worktree_path) if wt_session is not None else root_path
+        try:
+            return await self._execute_run_lifecycle(
+                prompt=prompt,
+                root_path=active_root,
+                wt_session=wt_session,
+                resume_nodes=resume_nodes,
+            )
+        finally:
+            self._active_worktree = None
+            if wt_session is not None and wt_session.status == "active":
+                try:
+                    await self._worktree_mgr.cleanup(wt_session, delete_branch=True)
+                except Exception:
+                    pass
+
+    async def _execute_run_lifecycle(
+        self,
+        *,
+        prompt: str,
+        root_path: str,
+        wt_session: WorktreeSession | None,
+        resume_nodes: list[dict[str, Any]] | None = None,
+    ) -> HermesOutcome:
 
         run_started = time.perf_counter()
         stage_timings: dict[str, float] = {}
@@ -785,6 +909,28 @@ class HermesOrchestrator:
         if understanding.primary_task_type == "documentation" and ctx.changed_files:
             DocumentationAgent(self.llm, self.tools).summarize_changes(ctx, verification_report)
 
+        worktree_report: dict[str, Any] = {}
+        if wt_session is not None:
+            worktree_report = await self._worktree_mgr.review_and_merge(
+                wt_session,
+                tests_passed=tests_passed,
+                critic_report=critic_report or None,
+                verification_report=verification_report,
+            )
+            if worktree_report.get("merged"):
+                await self._say(
+                    f"**Git Worktree Review**: Reviewed and merged `{wt_session.branch_name}` into `{wt_session.base_branch}`.",
+                    None,
+                    None,
+                )
+            else:
+                reasons = (worktree_report.get("review_report") or {}).get("reasons") or []
+                await self._say(
+                    f"**Git Worktree Review Held**: `{wt_session.branch_name}` was NOT merged ({'; '.join(reasons) or worktree_report.get('status')}).",
+                    None,
+                    None,
+                )
+
         finalize_reasoning_session(
             reasoning_session,
             verification_report=verification_report,
@@ -801,6 +947,7 @@ class HermesOrchestrator:
                 "stage_timings_ms": stage_timings,
                 "rejected_paths": plan_spec.rejected_paths,
                 "reasoning_tier": reasoning_session.classification.tier,
+                "worktree_report": worktree_report,
             },
         )
         await self._save_checkpoint(
@@ -814,6 +961,7 @@ class HermesOrchestrator:
                 "changed_files": sorted(ctx.changed_files),
                 "stage_timings_ms": stage_timings,
                 "reasoning_summary": reasoning_payload,
+                "worktree_report": worktree_report,
             },
         )
 
@@ -850,4 +998,5 @@ class HermesOrchestrator:
             verification_report=verification_report,
             rejected_paths=plan_spec.rejected_paths,
             reasoning_summary=reasoning_payload,
+            worktree_report=worktree_report,
         )

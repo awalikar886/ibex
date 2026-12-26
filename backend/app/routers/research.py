@@ -16,6 +16,7 @@ from app.models import (
     ResearchSourceRecord,
     ResearchTaskRecord,
 )
+from app.services.tenancy import authorize_mutation
 from hermes.intelligence import HybridRetriever, get_or_update_cached_index, intelligence_cache
 from hermes.research import (
     MAX_RESEARCH_DOC_BYTES,
@@ -69,7 +70,8 @@ async def create_research_task(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     idx = None
     retriever = None
     if body.include_workspace_rag:
@@ -249,7 +251,8 @@ async def analyze_paper_upload(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     raw_text = ""
 
     if body.pdf_base64:
@@ -332,7 +335,7 @@ async def verify_claim_grounding(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await _get_owned_workspace(workspace_id, caller.user_id, db)
+    await authorize_mutation(caller, db, workspace_id=workspace_id)
     rows = (
         await db.scalars(
             select(ResearchSourceRecord)

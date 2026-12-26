@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
-from hermes.intelligence.onboarding import EXT_TO_LANG, ScannedFile, scan_workspace_files
+from hermes.intelligence.onboarding import EXT_TO_LANG, ScannedFile, is_sensitive_file, scan_workspace_files
 
 EMBEDDING_DIM = 128
 INDEXABLE_EXTS: set[str] = {
@@ -444,7 +444,12 @@ class CodebaseIndex:
         self.circular_dependencies: list[list[str]] = []
         self.last_changes: dict[str, Any] = {"added": [], "modified": [], "removed": [], "renamed": []}
 
-    def update_incremental(self, files: list[ScannedFile] | None = None) -> dict[str, Any]:
+    def update_incremental(
+        self,
+        files: list[ScannedFile] | None = None,
+        *,
+        file_contents: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         if files is not None:
             scanned = files
         else:
@@ -485,10 +490,16 @@ class CodebaseIndex:
             if f.sha256 and prev_hash == f.sha256:
                 unchanged += 1
                 continue
-            try:
-                text = (self.root / rel_path).read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
+            if file_contents is not None:
+                text_opt = file_contents.get(rel_path)
+                if text_opt is None:
+                    continue
+                text = text_opt
+            else:
+                try:
+                    text = (self.root / rel_path).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
             if prev_hash is None:
                 added_paths.append(rel_path)
             else:
@@ -741,6 +752,30 @@ class CodebaseIndex:
         self.edges = edges
         self.reverse_edges = {k: sorted(v) for k, v in rev.items()}
         self.circular_dependencies = find_circular_dependencies(edges)
+
+    def update_from_agent_manifest(
+        self,
+        manifest: list[dict[str, Any]],
+        uploaded_files: dict[str, str],
+    ) -> dict[str, Any]:
+        """Incrementally indexes a remote agent repository from a {path, sha256} manifest + changed file contents."""
+        scanned: list[ScannedFile] = []
+        for entry in manifest:
+            rel = str(entry.get("path") or "").replace("\\", "/").strip()
+            if not rel or is_sensitive_file(rel):
+                continue
+            ext = str(entry.get("ext") or Path(rel).suffix.lower())
+            scanned.append(
+                ScannedFile(
+                    path=rel,
+                    size=int(entry.get("size") or len(uploaded_files.get(rel, "").encode("utf-8"))),
+                    mtime_ns=int(entry.get("mtime_ns") or 0),
+                    sha256=str(entry.get("sha256") or ""),
+                    ext=ext,
+                    line_count=int(entry.get("line_count") or 0),
+                )
+            )
+        return self.update_incremental(files=scanned, file_contents=uploaded_files)
 
     def all_symbols(self) -> list[SymbolDef]:
         out: list[SymbolDef] = []

@@ -62,6 +62,7 @@ class WorkspaceOut(BaseModel):
 class FileWriteIn(BaseModel):
     path: str = Field(min_length=1)
     content: str
+    expected_sha256: str | None = None
 
 
 class SearchCodeIn(BaseModel):
@@ -73,6 +74,7 @@ class SearchCodeIn(BaseModel):
 class TerminalExecIn(BaseModel):
     command: str = Field(min_length=1, max_length=2000)
     timeout_seconds: int = Field(default=30, ge=1, le=120)
+    confirmation_nonce: str | None = Field(default=None, max_length=128)
 
 
 class ProviderUpsertIn(BaseModel):
@@ -171,7 +173,7 @@ class ApprovalDecisionIn(BaseModel):
 
 class ApprovalOut(BaseModel):
     id: str
-    run_id: str
+    run_id: str | None = None
     workspace_id: str | None = None
     action_type: str
     operation_hash: str | None = None

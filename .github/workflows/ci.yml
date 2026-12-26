@@ -94,10 +94,11 @@ jobs:
       - name: Run Vitest unit & component tests
         run: pnpm test --reporter=default --reporter=junit --outputFile=junit-frontend.xml
 
-      - name: Verify production build (Turbopack)
+      - name: Verify production build (Next.js standalone)
         env:
-          DATABASE_URL: file:./prisma/ci.db
+          DATABASE_URL: postgresql://hermes:hermes_dev_password@localhost:5432/hermes_ide?schema=public
           BACKEND_AUTH_SECRET: ci-only-secret-min-32-characters-placeholder
+          NEXT_PUBLIC_WS_URL: ws://localhost:8000
         run: pnpm exec next build --turbopack
 
       - name: Dependency vulnerability check
@@ -141,3 +142,52 @@ jobs:
 
       - name: Build desktop Electron & renderer bundle
         run: pnpm --filter @fox/desktop build
+
+  docker-images:
+    name: Build Backend & Frontend Docker Images
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: false
+          load: true
+          tags: ibex-backend:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+      - name: Build frontend runner image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: frontend/Dockerfile
+          target: runner
+          push: false
+          load: true
+          tags: ibex-frontend:ci
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+
+      - name: Build frontend migrator image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: frontend/Dockerfile
+          target: migrator
+          push: false
+          load: true
+          tags: ibex-frontend-migrator:ci
+          cache-from: type=gha,scope=frontend-migrator
+          cache-to: type=gha,scope=frontend-migrator,mode=max
+
+      - name: Validate docker compose config
+        env:
+          BACKEND_AUTH_SECRET: ci-only-secret-min-32-characters-placeholder
+          BETTER_AUTH_SECRET: ci-only-better-auth-secret-min-32-chars
+        run: docker compose config -q

@@ -84,7 +84,7 @@ async def _openai_compatible_chat(
     if extra_headers:
         headers.update(extra_headers)
 
-    use_stream = stream_callback is not None and not tools
+    use_stream = stream_callback is not None
     payload: dict[str, Any] = {
         "model": spec.upstream_model,
         "messages": messages,
@@ -102,6 +102,7 @@ async def _openai_compatible_chat(
 
     if use_stream and stream_callback is not None:
         chunks: list[str] = []
+        streamed_tools: dict[int, dict[str, Any]] = {}
         first_token_at: float | None = None
         prompt_tokens = 0
         completion_tokens = 0
@@ -128,26 +129,60 @@ async def _openai_compatible_chat(
                     if usage:
                         prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
                         completion_tokens = int(usage.get("completion_tokens") or completion_tokens)
-                    delta = ((event.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
+                    choice_delta = (event.get("choices") or [{}])[0].get("delta") or {}
+                    delta = choice_delta.get("content") or ""
                     if delta:
                         if first_token_at is None:
                             first_token_at = time.perf_counter()
                         chunks.append(delta)
                         await stream_callback(delta)
+                    for tc_delta in choice_delta.get("tool_calls") or []:
+                        if first_token_at is None:
+                            first_token_at = time.perf_counter()
+                        idx = int(tc_delta.get("index") or 0)
+                        bucket = streamed_tools.setdefault(
+                            idx, {"id": "", "name": "", "arguments_parts": []}
+                        )
+                        if tc_delta.get("id"):
+                            bucket["id"] = str(tc_delta["id"])
+                        fn_delta = tc_delta.get("function") or {}
+                        if fn_delta.get("name"):
+                            bucket["name"] += str(fn_delta["name"])
+                        if fn_delta.get("arguments") is not None:
+                            bucket["arguments_parts"].append(str(fn_delta["arguments"]))
         except httpx.HTTPError as exc:
             raise ProviderTransientError(f"{spec.id} network/timeout error: {exc}") from exc
 
         total_ms = (time.perf_counter() - started) * 1000.0
         content = "".join(chunks)
+        parsed_stream_tools: list[ToolCallRequest] = []
+        raw_tool_chars = 0
+        for _idx, bucket in sorted(streamed_tools.items()):
+            raw_args = "".join(bucket["arguments_parts"]) or "{}"
+            raw_tool_chars += len(raw_args) + len(bucket["name"])
+            try:
+                args = json.loads(raw_args)
+                if not isinstance(args, dict):
+                    args = {}
+            except json.JSONDecodeError:
+                args = {}
+            parsed_stream_tools.append(
+                ToolCallRequest(
+                    id=bucket["id"] or f"call-{len(parsed_stream_tools)}",
+                    name=bucket["name"],
+                    arguments=args,
+                )
+            )
+
         ttft_ms = ((first_token_at - started) * 1000.0) if first_token_at is not None else total_ms
-        if completion_tokens == 0 and content:
-            completion_tokens = max(1, len(content) // 4)
+        if completion_tokens == 0 and (content or raw_tool_chars):
+            completion_tokens = max(1, (len(content) + raw_tool_chars) // 4)
         tps = (completion_tokens / (total_ms / 1000.0)) if total_ms > 0 and completion_tokens > 0 else 0.0
         return LLMResponse(
             content=content,
             model_id=spec.id,
             provider_id=spec.provider_id,
-            tool_calls=[],
+            tool_calls=parsed_stream_tools,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             ttft_ms=round(ttft_ms, 2),
@@ -258,12 +293,13 @@ async def _gemini_free_chat(
 
     client = get_http_client()
     req_timeout = httpx.Timeout(timeout_seconds, connect=10.0) if timeout_seconds else None
-    use_stream = stream_callback is not None and not tools
+    use_stream = stream_callback is not None
     started = time.perf_counter()
 
     if use_stream and stream_callback is not None:
         url = f"{base_url.rstrip('/')}/models/{spec.upstream_model}:streamGenerateContent"
         text_chunks: list[str] = []
+        tool_calls: list[ToolCallRequest] = []
         first_token_at: float | None = None
         prompt_tokens = 0
         completion_tokens = 0
@@ -296,20 +332,32 @@ async def _gemini_free_chat(
                                 first_token_at = time.perf_counter()
                             text_chunks.append(chunk_txt)
                             await stream_callback(chunk_txt)
+                        if "functionCall" in part:
+                            if first_token_at is None:
+                                first_token_at = time.perf_counter()
+                            fc = part["functionCall"]
+                            tool_calls.append(
+                                ToolCallRequest(
+                                    id=f"gemini-fc-{len(tool_calls)}",
+                                    name=str(fc.get("name") or ""),
+                                    arguments=dict(fc.get("args") or {}),
+                                )
+                            )
         except httpx.HTTPError as exc:
             raise ProviderTransientError(f"{spec.id} Gemini network/timeout error: {exc}") from exc
 
         total_ms = (time.perf_counter() - started) * 1000.0
         content = "".join(text_chunks)
         ttft_ms = ((first_token_at - started) * 1000.0) if first_token_at is not None else total_ms
-        if completion_tokens == 0 and content:
-            completion_tokens = max(1, len(content) // 4)
+        if completion_tokens == 0 and (content or tool_calls):
+            raw_fc_chars = sum(len(tc.name) + len(json.dumps(tc.arguments)) for tc in tool_calls)
+            completion_tokens = max(1, (len(content) + raw_fc_chars) // 4)
         tps = (completion_tokens / (total_ms / 1000.0)) if total_ms > 0 and completion_tokens > 0 else 0.0
         return LLMResponse(
             content=content,
             model_id=spec.id,
             provider_id=spec.provider_id,
-            tool_calls=[],
+            tool_calls=tool_calls,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             ttft_ms=round(ttft_ms, 2),

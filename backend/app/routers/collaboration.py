@@ -15,6 +15,7 @@ from app.models import (
     IdeWorkspace,
 )
 from app.services.event_bus import event_bus
+from app.services.tenancy import authorize_mutation
 from hermes.agents.collaboration import (
     TEAM_WORKFLOWS,
     AgentProposal,
@@ -89,7 +90,7 @@ async def plan_collaboration_team(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await _get_owned_workspace(workspace_id, caller.user_id, db)
+    await authorize_mutation(caller, db, workspace_id=workspace_id)
     wf_kind, roles = select_team_for_task(
         task_type=body.task_type,
         complexity_score=body.complexity_score,
@@ -165,7 +166,7 @@ async def resolve_collaboration_conflict(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await _get_owned_workspace(workspace_id, caller.user_id, db)
+    await authorize_mutation(caller, db, workspace_id=workspace_id)
     proposals = [
         AgentProposal(
             agent_role=p.agent_role,

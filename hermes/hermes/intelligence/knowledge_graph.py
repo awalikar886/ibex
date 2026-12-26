@@ -278,8 +278,9 @@ class CodeKnowledgeGraph:
         affected_models: list[dict[str, Any]] = []
         affected_tests: set[str] = set()
         evidence_chains: list[dict[str, Any]] = []
+        max_bfs_visits = 10_000
 
-        while queue:
+        while queue and len(visited_best) < max_bfs_visits:
             cur, depth, cur_direct, trace = queue.popleft()
             if depth >= max_hops:
                 continue

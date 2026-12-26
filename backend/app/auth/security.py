@@ -17,6 +17,7 @@ from app.config import ConfigurationSecurityError, get_settings
 class AuthenticatedCaller:
     user_id: str
     team_id: str | None = None
+    organization_id: str | None = None
 
 
 def _fernet() -> Fernet:
@@ -110,6 +111,7 @@ def create_access_jwt(
             {
                 "sub": caller.user_id,
                 "tid": caller.team_id,
+                "oid": caller.organization_id,
                 "iss": settings.jwt_issuer,
                 "aud": settings.jwt_audience,
                 "iat": now,
@@ -158,13 +160,18 @@ def verify_access_jwt(token: str) -> AuthenticatedCaller:
     sub = str(claims.get("sub") or "").strip()
     if not sub:
         raise HTTPException(status_code=401, detail="Bearer token missing subject")
-    return AuthenticatedCaller(user_id=sub, team_id=claims.get("tid"))
+    return AuthenticatedCaller(
+        user_id=sub,
+        team_id=claims.get("tid"),
+        organization_id=claims.get("oid"),
+    )
 
 
 def verify_hmac_headers(
     authorization: str | None = Header(default=None),
     x_hermes_user_id: str | None = Header(default=None),
     x_hermes_team_id: str | None = Header(default=None),
+    x_hermes_org_id: str | None = Header(default=None),
     x_hermes_ts: str | None = Header(default=None),
     x_hermes_signature: str | None = Header(default=None),
 ) -> AuthenticatedCaller:
@@ -188,6 +195,7 @@ def verify_hmac_headers(
 
     user_id = x_hermes_user_id.strip()
     team_id = x_hermes_team_id.strip() if x_hermes_team_id else None
+    organization_id = x_hermes_org_id.strip() if x_hermes_org_id and x_hermes_org_id.strip() else None
 
     if not x_hermes_ts or not x_hermes_signature:
         raise HTTPException(
@@ -223,7 +231,7 @@ def verify_hmac_headers(
             detail="Invalid backend auth signature",
         )
 
-    return AuthenticatedCaller(user_id=user_id, team_id=team_id)
+    return AuthenticatedCaller(user_id=user_id, team_id=team_id, organization_id=organization_id)
 
 
 def create_ws_token(caller: AuthenticatedCaller) -> tuple[str, int]:

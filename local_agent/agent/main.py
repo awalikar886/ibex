@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 from pathlib import Path
+import sys
 
-from agent.config import load_config, save_config
+from agent.config import default_config_path, load_config, save_config
+from agent.policy import LocalPolicyGate
 from agent.ws_client import LocalAgentClient
 
 
@@ -36,10 +39,21 @@ def cli() -> None:
     add_p.add_argument("folder", nargs="?")
 
     sub.add_parser("list-folders", help="List authorized local folders")
+    sub.add_parser("pending", help="List parked high-risk confirmations awaiting local approval")
+
+    confirm_p = sub.add_parser("confirm", help="Confirm a parked high-risk operation by nonce")
+    confirm_p.add_argument("nonce")
+    confirm_p.add_argument("--yes", "-y", action="store_true", help="Confirm without interactive prompt")
+
+    deny_p = sub.add_parser("deny", help="Deny/revoke a parked high-risk operation by nonce")
+    deny_p.add_argument("nonce")
+
     sub.add_parser("start", help="Connect Windows Local Agent to backend")
 
     args = parser.parse_args()
-    cfg = load_config(args.config)
+    effective_cfg_path = args.config or default_config_path()
+    cfg = load_config(effective_cfg_path)
+    gate = LocalPolicyGate(store_path=Path(effective_cfg_path).with_name("pending_confirmations.json"))
 
     if args.command == "pair":
         cfg.token = args.token.strip()
@@ -69,9 +83,82 @@ def cli() -> None:
             print(folder)
         return
 
+    if args.command == "pending":
+        pending = gate.list_pending()
+        if not pending:
+            print("No pending high-risk confirmations.")
+            return
+        for op in pending:
+            print(
+                f"nonce={op.nonce} tool={op.tool_name} confirmed={op.confirmed} "
+                f"hash={op.call_hash[:12]} args={json.dumps(op.args, sort_keys=True)}"
+            )
+        return
+
+    if args.command == "confirm":
+        if not args.yes:
+            matches = [op for op in gate.list_pending() if op.nonce == args.nonce]
+            if matches:
+                op = matches[0]
+                print(
+                    f"Parked operation:\n"
+                    f"  Tool: {op.tool_name}\n"
+                    f"  Hash: {op.call_hash}\n"
+                    f"  Reason: {op.reason}\n"
+                    f"  Args: {json.dumps(op.args, indent=2, sort_keys=True)}"
+                )
+            answer = input("Approve local execution? [y/N]: ").strip().lower()
+            if answer not in ("y", "yes"):
+                print("Confirmation aborted.")
+                return
+        confirmed = gate.confirm_local(args.nonce)
+        print(f"Confirmed nonce={confirmed.nonce} tool={confirmed.tool_name} hash={confirmed.call_hash[:12]}")
+        return
+
+    if args.command == "deny":
+        denied = gate.deny_local(args.nonce)
+        print(f"Denied nonce={denied.nonce} tool={denied.tool_name}")
+        return
+
     if args.command == "start":
-        client = LocalAgentClient(cfg, config_path=args.config)
-        asyncio.run(client.run_forever())
+        client = LocalAgentClient(cfg, config_path=effective_cfg_path)
+
+        async def _interactive_confirm_loop() -> None:
+            if not sys.stdin or not sys.stdin.isatty():
+                return
+            loop = asyncio.get_running_loop()
+            while True:
+                line = await loop.run_in_executor(None, sys.stdin.readline)
+                if not line:
+                    break
+                parts = line.strip().split()
+                if not parts:
+                    continue
+                cmd = parts[0].lower()
+                if cmd == "pending":
+                    for op in client.policy_gate.list_pending():
+                        print(f"nonce={op.nonce} tool={op.tool_name} confirmed={op.confirmed}")
+                elif cmd == "confirm" and len(parts) == 2:
+                    try:
+                        op = client.policy_gate.confirm_local(parts[1])
+                        print(f"Locally confirmed nonce={op.nonce} ({op.tool_name})")
+                    except Exception as exc:
+                        print(f"Confirm failed: {exc}")
+                elif cmd == "deny" and len(parts) == 2:
+                    try:
+                        op = client.policy_gate.deny_local(parts[1])
+                        print(f"Locally denied nonce={op.nonce}")
+                    except Exception as exc:
+                        print(f"Deny failed: {exc}")
+
+        async def _run_start() -> None:
+            prompt_task = asyncio.create_task(_interactive_confirm_loop())
+            try:
+                await client.run_forever()
+            finally:
+                prompt_task.cancel()
+
+        asyncio.run(_run_start())
 
 
 if __name__ == "__main__":

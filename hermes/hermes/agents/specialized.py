@@ -413,6 +413,7 @@ class ReviewerAgent(BaseSpecializedAgent):
 
         speculative: list[dict[str, Any]] = []
         summary_text = ""
+        llm_approved = True
 
         if diff_text.strip():
             review_resp = await self.llm.complete(
@@ -444,6 +445,8 @@ class ReviewerAgent(BaseSpecializedAgent):
             )
             parsed = _extract_json(review_resp.content)
             if isinstance(parsed, dict):
+                if isinstance(parsed.get("approved"), bool):
+                    llm_approved = parsed["approved"]
                 for item in parsed.get("confirmed_issues") or []:
                     if isinstance(item, dict) and item.get("explanation"):
                         confirmed_issues.append(
@@ -464,7 +467,7 @@ class ReviewerAgent(BaseSpecializedAgent):
                 summary_text = review_resp.content.strip()
 
         high_confirmed = [i for i in confirmed_issues if i.get("severity") == "high"]
-        approved = len(high_confirmed) == 0 and (tests_passed is not False)
+        approved = llm_approved and len(high_confirmed) == 0 and (tests_passed is not False)
         report = {
             "approved": approved,
             "confirmed_issues": confirmed_issues,

@@ -21,8 +21,8 @@ from app.models import (
 from app.services.tenancy import (
     ORG_ADMIN_ROLES,
     ORG_ROLES,
+    authorize_mutation,
     get_active_org_and_member,
-    require_org_role,
 )
 
 router = APIRouter(prefix="/ide/organizations", tags=["organizations"])
@@ -111,6 +111,7 @@ async def create_organization(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     base_slug = _slugify(body.slug or body.name)
     existing = await db.scalar(select(Organization).where(Organization.slug == base_slug))
     if existing:
@@ -183,7 +184,9 @@ async def update_organization(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    org, member = await require_org_role(org_id, caller.user_id, db, ORG_ADMIN_ROLES)
+    auth = await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=ORG_ADMIN_ROLES)
+    org, member = auth.organization, auth.member
+    assert org is not None and member is not None
     if body.name is not None:
         org.name = body.name.strip()
     if body.retention_days is not None:
@@ -211,7 +214,9 @@ async def delete_organization(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    org, _ = await require_org_role(org_id, caller.user_id, db, ("owner",))
+    auth = await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=("owner",))
+    org = auth.organization
+    assert org is not None
     org.deleted_at = datetime.now(timezone.utc)
     db.add(
         SecurityAuditLog(
@@ -234,7 +239,9 @@ async def transfer_ownership(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    org, current_owner = await require_org_role(org_id, caller.user_id, db, ("owner",))
+    auth = await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=("owner",))
+    org, current_owner = auth.organization, auth.member
+    assert org is not None and current_owner is not None
     target_member = await db.scalar(
         select(OrganizationMember).where(
             OrganizationMember.organization_id == org.id,
@@ -295,7 +302,9 @@ async def add_org_member(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    _, actor = await require_org_role(org_id, caller.user_id, db, ORG_ADMIN_ROLES)
+    auth = await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=ORG_ADMIN_ROLES)
+    actor = auth.member
+    assert actor is not None
     if body.role not in ORG_ROLES or body.role == "owner":
         raise HTTPException(status_code=400, detail="Invalid organization role (ownership requires transfer)")
     if actor.role != "owner" and body.role in ("admin", "security_admin"):
@@ -308,6 +317,11 @@ async def add_org_member(
         )
     )
     if existing:
+        if existing.role == "owner":
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot modify organization owner role via add_org_member; transfer ownership first",
+            )
         existing.role = body.role
         existing.status = "active"
         row = existing
@@ -343,7 +357,9 @@ async def update_org_member_role(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    _, actor = await require_org_role(org_id, caller.user_id, db, ORG_ADMIN_ROLES)
+    auth = await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=ORG_ADMIN_ROLES)
+    actor = auth.member
+    assert actor is not None
     if body.role not in ORG_ROLES or body.role == "owner":
         raise HTTPException(status_code=400, detail="Invalid role (use transfer-ownership for owner)")
     target = await db.scalar(
@@ -382,7 +398,7 @@ async def remove_org_member(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    await require_org_role(org_id, caller.user_id, db, ORG_ADMIN_ROLES)
+    await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=ORG_ADMIN_ROLES)
     target = await db.scalar(
         select(OrganizationMember).where(
             OrganizationMember.organization_id == org_id,
@@ -432,7 +448,7 @@ async def create_org_team(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await require_org_role(org_id, caller.user_id, db, ("owner", "admin", "team_admin"))
+    await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=("owner", "admin", "team_admin"))
     slug = _slugify(body.slug or body.name)
     dup = await db.scalar(select(Team).where(Team.organization_id == org_id, Team.slug == slug))
     if dup:
@@ -459,7 +475,7 @@ async def add_team_member(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await require_org_role(org_id, caller.user_id, db, ("owner", "admin", "team_admin"))
+    await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=("owner", "admin", "team_admin"))
     team = await db.scalar(select(Team).where(Team.id == team_id, Team.organization_id == org_id))
     if not team:
         raise HTTPException(status_code=404, detail="Team not found")
@@ -484,7 +500,7 @@ async def migrate_personal_workspaces_to_org(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Non-destructively attaches the caller's personal workspaces (organization_id IS NULL) to this organization."""
-    await require_org_role(org_id, caller.user_id, db, ("owner", "admin", "team_admin", "developer"))
+    await authorize_mutation(caller, db, organization_id=org_id, allowed_roles=("owner", "admin", "team_admin", "developer"))
     personal = (
         await db.scalars(
             select(IdeWorkspace).where(

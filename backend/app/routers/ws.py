@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 
 from app.auth.security import hash_agent_token, verify_ws_token
+from app.config import get_settings
 from app.db import get_session_factory
 from app.models import AgentRun, IdeWorkspace, LocalAgentDevice
 from app.services.agent_gateway import ConnectedAgent, agent_gateway
@@ -63,7 +64,7 @@ async def local_agent_ws(
         hostname=hostname,
         os_info=os_info,
     )
-    agent_gateway.register(conn)
+    await agent_gateway.register_redis(conn)
 
     try:
         while True:
@@ -72,7 +73,7 @@ async def local_agent_ws(
     except WebSocketDisconnect:
         pass
     finally:
-        agent_gateway.unregister(agent_id)
+        await agent_gateway.unregister_redis(agent_id, user_id)
         async with factory() as db:
             device = await db.get(LocalAgentDevice, agent_id)
             if device and device.revoked_at is None:
@@ -100,6 +101,11 @@ async def run_events_ws(
     run_id: str,
     token: str = Query(...),
 ) -> None:
+    settings = get_settings()
+    origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
+    if settings.is_production and origin and origin not in settings.parsed_cors_origins():
+        await websocket.close(code=4403, reason="WebSocket origin not allowed")
+        return
     try:
         caller = verify_ws_token(token)
     except Exception:
@@ -131,6 +137,11 @@ async def workspace_events_ws(
     workspace_id: str,
     token: str = Query(...),
 ) -> None:
+    settings = get_settings()
+    origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
+    if settings.is_production and origin and origin not in settings.parsed_cors_origins():
+        await websocket.close(code=4403, reason="WebSocket origin not allowed")
+        return
     try:
         caller = verify_ws_token(token)
     except Exception:

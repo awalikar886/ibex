@@ -11,6 +11,7 @@ from app.auth.security import AuthenticatedCaller, require_caller
 from app.db import get_db
 from app.models import IdeWorkspace
 from app.router_engine.model_router import BackendRouterClient
+from app.services.tenancy import authorize_mutation
 from hermes.architecture_advisor import analyze_architecture_advice
 from hermes.debate import run_multi_model_debate
 from hermes.dependency_intel import analyze_dependencies
@@ -110,7 +111,8 @@ async def post_refactor_scan(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     _, idx, _ = _load_workspace_index_and_graph(ws)
     return analyze_refactoring_opportunities(idx, target_files=body.target_files).to_dict()
 
@@ -122,7 +124,8 @@ async def post_test_generate(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     _, idx, _ = _load_workspace_index_and_graph(ws)
     return generate_tests_for_file(
         idx,
@@ -174,7 +177,8 @@ async def post_regression_check(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     _, idx, kg = _load_workspace_index_and_graph(ws)
     return analyze_post_edit_regression_risk(idx, body.target_files or [], graph=kg)
 
@@ -186,7 +190,7 @@ async def post_regression_compare(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await _get_owned_workspace(workspace_id, caller.user_id, db)
+    await authorize_mutation(caller, db, workspace_id=workspace_id)
     return compare_test_runs(
         baseline_passed=set(body.baseline_passed),
         baseline_failed=set(body.baseline_failed),
@@ -204,7 +208,8 @@ async def post_multi_model_debate(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await _get_owned_workspace(workspace_id, caller.user_id, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     _, idx, kg = _load_workspace_index_and_graph(ws)
     llm = BackendRouterClient(user_id=caller.user_id, routing_mode="auto")
     ctx_summary = f"Workspace={ws.name}; Files={len(idx.file_hashes)}; Graph={kg.summary()}"

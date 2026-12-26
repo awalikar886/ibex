@@ -144,6 +144,10 @@ class VectorStoreService:
                 params["fprefix"] = f"{file_prefix}%"
 
             dim = int(dim)
+            try:
+                await db.execute(text("SET LOCAL hnsw.ef_search = 64"))
+            except Exception:
+                pass
             sql = text(
                 f"SELECT chunk_id, file_path, language, symbol_name, symbol_type, parent_symbol, "  # noqa: S608
                 f"start_line, end_line, snippet, "

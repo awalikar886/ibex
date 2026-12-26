@@ -68,6 +68,7 @@ class HermesOutcome:
     verification_report: dict[str, Any] = field(default_factory=dict)
     rejected_paths: list[str] = field(default_factory=list)
     reasoning_summary: dict[str, Any] = field(default_factory=dict)
+    worktree_report: dict[str, Any] = field(default_factory=dict)
 
 
 class LLMClientProtocol(Protocol):

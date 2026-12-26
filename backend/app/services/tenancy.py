@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Iterable
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, select
@@ -8,10 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.security import AuthenticatedCaller
 from app.models import (
     IdeWorkspace,
+    LocalAgentDevice,
     Organization,
     OrganizationMember,
     TeamMember,
 )
+from app.services.agent_gateway import agent_gateway
 
 ORG_ROLES: frozenset[str] = frozenset(
     {
@@ -148,3 +151,99 @@ async def list_accessible_workspaces(
         )
     ).all()
     return list(rows)
+
+
+@dataclass(frozen=True)
+class MutationAuthContext:
+    caller: AuthenticatedCaller
+    workspace: IdeWorkspace | None = None
+    organization: Organization | None = None
+    member: OrganizationMember | None = None
+    agent: LocalAgentDevice | None = None
+
+
+async def authorize_mutation(
+    caller: AuthenticatedCaller,
+    db: AsyncSession,
+    *,
+    workspace_id: str | None = None,
+    organization_id: str | None = None,
+    agent_id: str | None = None,
+    require_agent: bool = False,
+    check_workspace_agent: bool = False,
+    allowed_roles: Iterable[str] = WRITE_CAPABLE_ROLES,
+    enforce_caller_org: bool = True,
+) -> MutationAuthContext:
+    """Single unified authorization gate for all mutating backend routes."""
+    role_set = frozenset(allowed_roles)
+    ws: IdeWorkspace | None = None
+    org: Organization | None = None
+    member: OrganizationMember | None = None
+    agent: LocalAgentDevice | None = None
+
+    if enforce_caller_org and caller.organization_id:
+        org, member = await require_org_role(
+            caller.organization_id, caller.user_id, db, role_set
+        )
+
+    if workspace_id is not None:
+        ws = await db.get(IdeWorkspace, workspace_id)
+        if not ws:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        if organization_id is not None and ws.organization_id != organization_id:
+            raise HTTPException(status_code=404, detail="Workspace not found in organization")
+
+        if not ws.organization_id:
+            if ws.user_id != caller.user_id:
+                raise HTTPException(status_code=404, detail="Workspace not found")
+        else:
+            if enforce_caller_org and caller.organization_id and caller.organization_id != ws.organization_id:
+                raise HTTPException(status_code=403, detail="Active organization context mismatch")
+            org, member = await get_active_org_and_member(ws.organization_id, caller.user_id, db)
+            if ws.team_id and member.role not in ORG_ADMIN_ROLES:
+                tm = await db.scalar(
+                    select(TeamMember).where(
+                        TeamMember.team_id == ws.team_id,
+                        TeamMember.user_id == caller.user_id,
+                    )
+                )
+                if not tm and ws.user_id != caller.user_id:
+                    raise HTTPException(status_code=404, detail="Workspace not found")
+            if member.role not in role_set:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Write-capable organization role required for this mutation",
+                )
+    elif organization_id is not None:
+        if enforce_caller_org and caller.organization_id and caller.organization_id != organization_id:
+            raise HTTPException(status_code=403, detail="Active organization context mismatch")
+        org, member = await require_org_role(organization_id, caller.user_id, db, role_set)
+
+    target_agent_id = agent_id or (
+        ws.agent_id if (ws is not None and (require_agent or check_workspace_agent)) else None
+    )
+    if require_agent and not target_agent_id:
+        raise HTTPException(status_code=400, detail="No local agent linked to workspace")
+
+    if target_agent_id:
+        agent = await db.scalar(
+            select(LocalAgentDevice).where(
+                LocalAgentDevice.id == target_agent_id,
+                LocalAgentDevice.revoked_at.is_(None),
+            )
+        )
+        if not agent:
+            raise HTTPException(status_code=404, detail="Local agent not found")
+        if agent.user_id != caller.user_id:
+            raise HTTPException(status_code=403, detail="Caller does not own this local agent")
+        live = agent_gateway.get_agent(target_agent_id)
+        if live and live.user_id != caller.user_id:
+            raise HTTPException(status_code=403, detail="Caller does not own this local agent")
+
+    return MutationAuthContext(
+        caller=caller,
+        workspace=ws,
+        organization=org,
+        member=member,
+        agent=agent,
+    )

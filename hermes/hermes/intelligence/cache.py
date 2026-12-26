@@ -82,6 +82,41 @@ class WorkspaceIntelligenceCache:
         self._evict_if_needed()
         return existing, cache_hit
 
+    def get_known_hashes(self, scope_key: str, root_path: str | Path) -> dict[str, str]:
+        resolved = str(Path(root_path).resolve())
+        existing = self._indexes.get((scope_key, resolved))
+        return dict(existing.file_hashes) if existing else {}
+
+    def update_index_from_agent_manifest(
+        self,
+        scope_key: str,
+        root_path: str | Path,
+        *,
+        manifest: list[dict[str, Any]],
+        uploaded_files: dict[str, str],
+        embedding_model: str | None = None,
+    ) -> tuple[CodebaseIndex, dict[str, Any]]:
+        resolved = str(Path(root_path).resolve())
+        key = (scope_key, resolved)
+        backend = get_embedding_backend(embedding_model) if embedding_model else None
+        existing = self._indexes.get(key)
+        if existing is None:
+            existing = CodebaseIndex(
+                resolved,
+                workspace_id=scope_key,
+                embedding_backend=backend,
+            )
+            self._indexes[key] = existing
+        elif backend is not None and (
+            existing.embedding_backend is None
+            or getattr(existing.embedding_backend, "model_id", None) != backend.model_id
+        ):
+            existing.attach_embedding_backend(backend)
+        summary = existing.update_from_agent_manifest(manifest, uploaded_files)
+        self._last_scan_ts[key] = time.perf_counter()
+        self._evict_if_needed()
+        return existing, summary
+
     def get_or_update_onboarding(
         self,
         scope_key: str,

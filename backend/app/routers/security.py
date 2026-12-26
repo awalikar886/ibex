@@ -31,7 +31,7 @@ from app.models import (
     UserSessionRecord,
 )
 from app.services.event_bus import event_bus
-from app.services.tenancy import resolve_workspace_for_caller
+from app.services.tenancy import authorize_mutation, resolve_workspace_for_caller
 from hermes.security import (
     ALL_AGENT_PERMISSIONS,
     SecurityIntelligenceEngine,
@@ -363,7 +363,8 @@ async def run_workspace_security_scan(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     root = Path(ws.root_path)
     if not root.exists() or not root.is_dir():
         raise HTTPException(status_code=400, detail="Workspace root directory unavailable for security scan")
@@ -477,7 +478,8 @@ async def run_workspace_dast(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     policy = await _get_or_create_policy(db, workspace_id=ws.id, organization_id=ws.organization_id)
     res = await run_controlled_dast(
         body.target_url,
@@ -561,7 +563,8 @@ async def remediate_security_finding(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     row = await db.scalar(
         select(SecurityFindingRecord).where(
             SecurityFindingRecord.id == finding_id,
@@ -655,7 +658,8 @@ async def evaluate_prompt_injection(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     trust = body.trust_level if body.trust_level in (
         "system_policy", "authenticated_user", "workspace_code", "retrieved_doc", "tool_output", "web_content"
     ) else "retrieved_doc"
@@ -717,7 +721,8 @@ async def update_workspace_security_policy(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     if body.sandbox_profile not in ("strict_sandbox", "standard_dev", "isolated_audit"):
         raise HTTPException(status_code=400, detail="Invalid sandbox_profile")
 
@@ -776,7 +781,8 @@ async def create_workspace_incident(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     now_iso = _utcnow().isoformat()
     row = SecurityIncidentRecord(
         workspace_id=ws.id,
@@ -816,7 +822,8 @@ async def transition_workspace_incident(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     row = await db.scalar(
         select(SecurityIncidentRecord).where(
             SecurityIncidentRecord.id == incident_id,
@@ -852,6 +859,7 @@ async def register_user_session(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     raw_token = f"sess_{secrets.token_urlsafe(24)}"
     tok_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     row = UserSessionRecord(
@@ -912,6 +920,7 @@ async def revoke_user_session(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     row = await db.scalar(
         select(UserSessionRecord).where(
             UserSessionRecord.id == body.session_id,
@@ -928,7 +937,9 @@ async def revoke_user_session(
 @router.post("/security/mfa/setup")
 async def setup_totp_mfa(
     caller: AuthenticatedCaller = Depends(require_caller),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     secret = generate_totp_secret()
     return {
         "secret": secret,
@@ -942,6 +953,7 @@ async def verify_totp_mfa(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     valid = verify_totp_code(body.secret, body.code)
     if not valid:
         raise HTTPException(status_code=400, detail="Invalid TOTP verification code")

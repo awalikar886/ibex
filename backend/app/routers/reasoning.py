@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.security import AuthenticatedCaller, require_caller
 from app.db import get_db
 from app.models import AgentRun, ReasoningSessionRecord
-from app.services.tenancy import resolve_workspace_for_caller
+from app.services.tenancy import authorize_mutation, resolve_workspace_for_caller
 from hermes.intelligence import HybridRetriever, get_or_update_cached_index, intelligence_cache
 from hermes.reasoning import (
     build_reasoning_session,
@@ -89,7 +89,8 @@ async def classify_workspace_task(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     idx, overview, kg, _ = _load_workspace_intelligence(ws.id, ws.root_path, body.include_workspace_context)
     classification = classify_reasoning_complexity(
         body.prompt,
@@ -112,7 +113,8 @@ async def create_reasoning_session(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
 
     verified_run_id: str | None = None
     if body.run_id:

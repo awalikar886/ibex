@@ -202,8 +202,8 @@ class ApprovalRequest(Base):
     __tablename__ = "ide_approval_requests"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    run_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("ide_agent_runs.id", ondelete="CASCADE"), index=True
+    run_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("ide_agent_runs.id", ondelete="CASCADE"), nullable=True, index=True
     )
     workspace_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     user_id: Mapped[str] = mapped_column(String(64), index=True)
@@ -1051,4 +1051,24 @@ class UserPreferenceRecord(Base):
     reduced_motion: Mapped[bool] = mapped_column(Boolean, default=False)
     voice_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     layout_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class MCPServerRecord(Base):
+    """Phase 6 MCP server configuration with explicit per-tool allow-list."""
+
+    __tablename__ = "ide_mcp_servers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    workspace_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("ide_workspaces.id", ondelete="CASCADE"), index=True
+    )
+    owner_user_id: Mapped[str] = mapped_column(String(64), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    transport: Mapped[str] = mapped_column(String(24), default="http")  # http | stdio
+    endpoint_or_command: Mapped[str] = mapped_column(String(500))
+    args_json: Mapped[list] = mapped_column(JSON, default=list)
+    allowed_tools_json: Mapped[list] = mapped_column(JSON, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

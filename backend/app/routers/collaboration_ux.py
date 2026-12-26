@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.security import AuthenticatedCaller, require_caller
 from app.db import get_db
 from app.models import PlatformEventRecord, UserPreferenceRecord
-from app.services.tenancy import resolve_workspace_for_caller
+from app.services.tenancy import authorize_mutation
 from hermes.collaboration_ux import (
     analyze_multimodal_payload,
     recompute_visual_plan_impact,
@@ -88,6 +88,7 @@ async def update_user_preferences(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     row = await db.scalar(select(UserPreferenceRecord).where(UserPreferenceRecord.user_id == caller.user_id))
     if not row:
         row = UserPreferenceRecord(user_id=caller.user_id)
@@ -143,6 +144,7 @@ async def mark_notification_read(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     row = await db.scalar(
         select(PlatformEventRecord).where(
             PlatformEventRecord.id == notification_id,
@@ -163,7 +165,8 @@ async def interpret_voice_command(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     res = resolve_voice_command(body.transcript, active_file=body.active_file)
     return {"workspace_id": ws.id, **res.to_dict()}
 
@@ -175,7 +178,8 @@ async def multimodal_analyze_workspace_artifact(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     try:
         analysis = analyze_multimodal_payload(
             filename=body.filename,
@@ -195,5 +199,6 @@ async def recompute_visual_plan(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(workspace_id, caller, db)
+    ws = (await authorize_mutation(caller, db, workspace_id=workspace_id)).workspace
+    assert ws is not None
     return {"workspace_id": ws.id, **recompute_visual_plan_impact(body.steps, modified_step_id=body.modified_step_id)}

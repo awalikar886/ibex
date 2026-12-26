@@ -12,6 +12,7 @@ from app.auth.security import AuthenticatedCaller, require_caller
 from app.db import get_db
 from app.models import AgentRun, ProviderHealthMetric, ToolExecution
 from app.observability import metrics, redact_sensitive_text, trace_id_var
+from app.services.tenancy import authorize_mutation
 from app.telemetry import PerformanceSpan, telemetry_store
 
 router = APIRouter(prefix="/ide/performance", tags=["performance"])
@@ -221,7 +222,9 @@ async def get_benchmark_comparison(
 async def record_frontend_beacon(
     body: FrontendBeaconIn,
     caller: AuthenticatedCaller = Depends(require_caller),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db, workspace_id=None)
     telemetry_store.record_span(
         PerformanceSpan(
             category="frontend",

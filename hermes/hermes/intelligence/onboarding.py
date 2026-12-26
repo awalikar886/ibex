@@ -10,6 +10,7 @@ from typing import Any
 
 IGNORED_DIRS: set[str] = {
     ".git",
+    ".ibex-worktrees",
     "node_modules",
     ".next",
     ".venv",

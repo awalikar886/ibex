@@ -19,7 +19,8 @@ def test_bug01_git_rollback_blocks_injection_and_uses_safe_exec(client, tmp_path
     from agent.tools.git_tools import git_rollback
 
     headers = signed_headers("u-sec1")
-    ws = client.post("/ide/workspaces", headers=headers, json={"name": "SecWS", "root_path": str(tmp_path)}).json()
+    ag = client.post("/ide/agents", headers=headers, json={"name": "SecAgent", "authorized_folders": [str(tmp_path)]}).json()
+    ws = client.post("/ide/workspaces", headers=headers, json={"name": "SecWS", "root_path": str(tmp_path), "agent_id": ag["id"]}).json()
 
     called: list[tuple[str, dict]] = []
 
@@ -29,7 +30,7 @@ def test_bug01_git_rollback_blocks_injection_and_uses_safe_exec(client, tmp_path
 
     with (
         patch("app.routers.workspaces.agent_gateway.is_online", return_value=True),
-        patch("app.routers.workspaces.agent_gateway.find_user_agent", return_value=type("A", (), {"agent_id": "ag-1"})()),
+        patch("app.routers.workspaces.agent_gateway.find_user_agent", return_value=type("A", (), {"agent_id": ag["id"], "user_id": "u-sec1"})()),
         patch("app.routers.workspaces.agent_gateway.call_tool", side_effect=fake_call_tool),
     ):
         resp = client.post(
@@ -41,12 +42,16 @@ def test_bug01_git_rollback_blocks_injection_and_uses_safe_exec(client, tmp_path
         assert called[0][0] == "git_rollback"
         assert called[0][1]["paths"] == ["src/app.ts"]
 
-    # Local agent git_rollback directly rejects unsafe refs / command injection / traversal
+    # Local agent git_rollback directly rejects unsafe refs / command injection / traversal / missing paths
     sb = PathSandbox([str(tmp_path)])
     with pytest.raises(ValueError, match="Unsafe"):
-        asyncio.run(git_rollback(sb, str(tmp_path), target_ref="HEAD; calc.exe"))
+        asyncio.run(git_rollback(sb, str(tmp_path), paths=["app.py"], target_ref="HEAD; calc.exe"))
     with pytest.raises(ValueError, match="Unsafe"):
-        asyncio.run(git_rollback(sb, str(tmp_path), target_ref="--orphan"))
+        asyncio.run(git_rollback(sb, str(tmp_path), paths=["app.py"], target_ref="--orphan"))
+    with pytest.raises(ValueError, match="Explicit paths"):
+        asyncio.run(git_rollback(sb, str(tmp_path), paths=None))
+    with pytest.raises(ValueError, match="disallowed"):
+        asyncio.run(git_rollback(sb, str(tmp_path), paths=["."]))
     with pytest.raises(PermissionError):
         asyncio.run(git_rollback(sb, str(tmp_path), paths=["../outside.txt"]))
 
@@ -84,7 +89,8 @@ def test_bug02_local_agent_blocks_sensitive_files_and_supports_delete_on_rollbac
 
     # Create file and test staged patch rollback deletes newly-created files
     headers = signed_headers("u-patch-del")
-    ws = client.post("/ide/workspaces", headers=headers, json={"name": "PatchWS", "root_path": str(tmp_path)}).json()
+    ag = client.post("/ide/agents", headers=headers, json={"name": "PatchAgent", "authorized_folders": [str(tmp_path)]}).json()
+    ws = client.post("/ide/workspaces", headers=headers, json={"name": "PatchWS", "root_path": str(tmp_path), "agent_id": ag["id"]}).json()
 
     async def local_dispatch(agent_id, tool_name, arguments, timeout=60.0):
         if tool_name == "read_file":
@@ -101,7 +107,7 @@ def test_bug02_local_agent_blocks_sensitive_files_and_supports_delete_on_rollbac
 
     with (
         patch("app.routers.workspaces.agent_gateway.is_online", return_value=True),
-        patch("app.routers.workspaces.agent_gateway.find_user_agent", return_value=type("A", (), {"agent_id": "ag-1"})()),
+        patch("app.routers.workspaces.agent_gateway.find_user_agent", return_value=type("A", (), {"agent_id": ag["id"], "user_id": "u-patch-del"})()),
         patch("app.routers.patches.agent_gateway.call_tool", side_effect=local_dispatch),
     ):
         staged = client.post(

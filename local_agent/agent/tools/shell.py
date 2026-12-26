@@ -310,7 +310,7 @@ async def run_command(
     timeout_seconds: int = 60,
     on_chunk: Callable[[str, str], Awaitable[None]] | None = None,
     *,
-    allow_high_risk: bool = True,
+    allow_high_risk: bool = False,
     max_memory_mb: int = 1024,
     max_output_bytes: int = 65_536,
     cancel_event: asyncio.Event | None = None,
@@ -481,6 +481,8 @@ async def run_tests(
     command: str | None = None,
     timeout_seconds: int = 180,
     on_chunk: Callable[[str, str], Awaitable[None]] | None = None,
+    *,
+    allow_high_risk: bool = False,
 ) -> dict[str, Any]:
     root = sandbox.verify_workspace_root(root_path)
     effective_cmd = command.strip() if command and command.strip() else detect_test_command(root)
@@ -490,6 +492,7 @@ async def run_tests(
         effective_cmd,
         timeout_seconds=timeout_seconds,
         on_chunk=on_chunk,
+        allow_high_risk=allow_high_risk,
     )
     result["passed"] = (result["exit_code"] == 0) and not result["timed_out"] and not result["cancelled"]
     return result

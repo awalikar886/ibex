@@ -18,7 +18,7 @@ from app.models import (
     SecurityAuditLog,
 )
 from app.services.tenancy import (
-    WRITE_CAPABLE_ROLES,
+    authorize_mutation,
     require_org_role,
     resolve_workspace_for_caller,
 )
@@ -121,8 +121,10 @@ async def list_extensions(
 @router.post("/validate")
 async def validate_extension_manifest_api(
     body: ManifestValidateIn,
-    _caller: AuthenticatedCaller = Depends(require_caller),
+    caller: AuthenticatedCaller = Depends(require_caller),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db)
     return validate_manifest_dict(body.manifest)
 
 
@@ -132,10 +134,9 @@ async def publish_extension(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    await authorize_mutation(caller, db, organization_id=body.organization_id)
     if body.visibility not in ("private", "organization", "public"):
         raise HTTPException(status_code=400, detail="visibility must be private, organization, or public")
-    if body.organization_id:
-        await require_org_role(body.organization_id, caller.user_id, db, WRITE_CAPABLE_ROLES)
 
     val = validate_manifest_dict(body.manifest)
     if not val["valid"]:
@@ -231,7 +232,8 @@ async def install_extension(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    ws = await resolve_workspace_for_caller(body.workspace_id, caller, db, require_write=True)
+    ws = (await authorize_mutation(caller, db, workspace_id=body.workspace_id)).workspace
+    assert ws is not None
     stmt = select(ExtensionRecord).where(
         ExtensionRecord.extension_id == extension_id,
         ExtensionRecord.status == "published",
@@ -324,7 +326,7 @@ async def toggle_extension(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    await resolve_workspace_for_caller(body.workspace_id, caller, db, require_write=True)
+    await authorize_mutation(caller, db, workspace_id=body.workspace_id)
     inst = await db.scalar(
         select(ExtensionInstallationRecord).where(
             ExtensionInstallationRecord.workspace_id == body.workspace_id,
@@ -345,7 +347,7 @@ async def uninstall_extension(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    await resolve_workspace_for_caller(workspace_id, caller, db, require_write=True)
+    await authorize_mutation(caller, db, workspace_id=workspace_id)
     inst = await db.scalar(
         select(ExtensionInstallationRecord).where(
             ExtensionInstallationRecord.workspace_id == workspace_id,

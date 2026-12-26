@@ -11,7 +11,6 @@ from app.db import get_db
 from app.models import (
     AgentRun,
     ApprovalRequest,
-    IdeWorkspace,
     RunMessage,
     ToolExecution,
 )
@@ -19,6 +18,7 @@ from app.router_engine.free_policy import FreePolicyViolationError
 from app.router_engine.registry import get_static_model_map
 from app.schemas.ide import RunCreateIn, RunMessageIn, RunOut
 from app.services.event_bus import event_bus
+from app.services.tenancy import authorize_mutation
 from app.telemetry import telemetry_store
 
 router = APIRouter(prefix="/ide/runs", tags=["runs"])
@@ -91,14 +91,14 @@ async def create_run(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> RunOut:
-    ws = await db.scalar(
-        select(IdeWorkspace).where(
-            IdeWorkspace.id == body.workspace_id,
-            IdeWorkspace.user_id == caller.user_id,
-        )
+    auth = await authorize_mutation(
+        caller,
+        db,
+        workspace_id=body.workspace_id,
+        check_workspace_agent=True,
     )
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace not found")
+    ws = auth.workspace
+    assert ws is not None
 
     if body.routing_mode == "manual":
         if not body.selected_model_id:
@@ -250,9 +250,12 @@ async def pause_run(
 ) -> RunOut:
     from app.services.run_orchestrator import publish_control_signal
 
+    await authorize_mutation(caller, db)
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
+    if run and run.workspace_id:
+        await authorize_mutation(caller, db, workspace_id=run.workspace_id, check_workspace_agent=True)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     ctrl = get_run_control(run_id)
@@ -275,9 +278,12 @@ async def resume_run(
 ) -> RunOut:
     from app.services.run_orchestrator import publish_control_signal
 
+    await authorize_mutation(caller, db)
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
+    if run and run.workspace_id:
+        await authorize_mutation(caller, db, workspace_id=run.workspace_id, check_workspace_agent=True)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     ctrl = get_run_control(run_id)
@@ -301,9 +307,12 @@ async def stop_run(
     from app.services.approval_service import approval_coordinator
     from app.services.run_orchestrator import publish_control_signal
 
+    await authorize_mutation(caller, db)
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
+    if run and run.workspace_id:
+        await authorize_mutation(caller, db, workspace_id=run.workspace_id, check_workspace_agent=True)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     ctrl = get_run_control(run_id)
@@ -331,9 +340,12 @@ async def post_followup_message(
 ) -> dict[str, Any]:
     from app.services.run_orchestrator import enqueue_followup_message
 
+    await authorize_mutation(caller, db)
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
+    if run and run.workspace_id:
+        await authorize_mutation(caller, db, workspace_id=run.workspace_id, check_workspace_agent=True)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     clean_text = body.content.strip()
@@ -403,9 +415,12 @@ async def resume_run_from_checkpoint(
 ) -> RunOut:
     from app.services.run_orchestrator import publish_control_signal, schedule_hermes_run
 
+    await authorize_mutation(caller, db)
     run = await db.scalar(
         select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == caller.user_id)
     )
+    if run and run.workspace_id:
+        await authorize_mutation(caller, db, workspace_id=run.workspace_id, check_workspace_agent=True)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     if run.status in ("queued", "planning", "running"):

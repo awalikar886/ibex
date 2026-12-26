@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.security import AuthenticatedCaller, require_caller
 from app.db import get_db
-from app.models import IdeWorkspace, LocalAgentDevice, Team
+from app.models import IdeWorkspace, Team
 from app.schemas.ide import (
     FileWriteIn,
     SearchCodeIn,
@@ -17,9 +17,8 @@ from app.schemas.ide import (
 )
 from app.services.agent_gateway import agent_gateway
 from app.services.tenancy import (
-    WRITE_CAPABLE_ROLES,
+    authorize_mutation,
     list_accessible_workspaces,
-    require_org_role,
     resolve_workspace_for_caller,
 )
 
@@ -27,8 +26,9 @@ router = APIRouter(prefix="/ide/workspaces", tags=["workspaces"])
 
 
 class GitRollbackIn(BaseModel):
-    paths: list[str] | None = None
+    paths: list[str] = Field(min_length=1)
     target_ref: str | None = None
+    confirmation_nonce: str | None = Field(default=None, max_length=128)
 
 
 def _serialize_workspace(ws: IdeWorkspace) -> WorkspaceOut:
@@ -49,30 +49,52 @@ def _serialize_workspace(ws: IdeWorkspace) -> WorkspaceOut:
 
 async def resolve_workspace_and_agent(
     workspace_id: str,
-    user_id: str,
+    caller_or_user_id: AuthenticatedCaller | str,
     db: AsyncSession,
     *,
     require_write: bool = False,
 ) -> tuple[IdeWorkspace, str]:
-    ws = await resolve_workspace_for_caller(
-        workspace_id,
-        AuthenticatedCaller(user_id=user_id),
-        db,
-        require_write=require_write,
+    caller = (
+        caller_or_user_id
+        if isinstance(caller_or_user_id, AuthenticatedCaller)
+        else AuthenticatedCaller(user_id=caller_or_user_id)
     )
+    if require_write:
+        auth = await authorize_mutation(
+            caller,
+            db,
+            workspace_id=workspace_id,
+            check_workspace_agent=True,
+        )
+        ws = auth.workspace
+        assert ws is not None
+    else:
+        ws = await resolve_workspace_for_caller(workspace_id, caller, db, require_write=False)
 
     agent_id = ws.agent_id
-    if not agent_id or not agent_gateway.is_online(agent_id):
-        live = agent_gateway.find_user_agent(user_id)
+    if not agent_id:
+        live = agent_gateway.find_user_agent(caller.user_id)
         if live:
             agent_id = live.agent_id
             ws.agent_id = agent_id
             await db.commit()
+    elif not agent_gateway.is_online(agent_id):
+        # Only rebind if the existing agent also belongs to the caller
+        if require_write:
+            await authorize_mutation(caller, db, workspace_id=workspace_id, agent_id=agent_id)
+        live = agent_gateway.find_user_agent(caller.user_id)
+        if live:
+            agent_id = live.agent_id
+            ws.agent_id = agent_id
+            await db.commit()
+
     if not agent_id or not agent_gateway.is_online(agent_id):
         raise HTTPException(
             status_code=503,
             detail="No online Windows Local Agent attached to this workspace",
         )
+    if require_write:
+        await authorize_mutation(caller, db, workspace_id=workspace_id, agent_id=agent_id, require_agent=True)
     return ws, agent_id
 
 
@@ -91,48 +113,25 @@ async def create_workspace(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> WorkspaceOut:
-    if body.organization_id:
-        await require_org_role(body.organization_id, caller.user_id, db, WRITE_CAPABLE_ROLES)
-        if body.team_id:
-            team = await db.scalar(
-                select(Team).where(Team.id == body.team_id, Team.organization_id == body.organization_id)
-            )
-            if not team:
-                raise HTTPException(status_code=404, detail="Team not found in organization")
-    agent_id = body.agent_id
-    if agent_id:
-        agent = await db.scalar(
-            select(LocalAgentDevice).where(
-                LocalAgentDevice.id == agent_id,
-                LocalAgentDevice.user_id == caller.user_id,
-                LocalAgentDevice.revoked_at.is_(None),
-            )
+    await authorize_mutation(
+        caller,
+        db,
+        organization_id=body.organization_id,
+        agent_id=body.agent_id,
+    )
+    if body.organization_id and body.team_id:
+        team = await db.scalar(
+            select(Team).where(Team.id == body.team_id, Team.organization_id == body.organization_id)
         )
-        if not agent:
-            raise HTTPException(status_code=404, detail="Selected local agent not found")
-    else:
+        if not team:
+            raise HTTPException(status_code=404, detail="Team not found in organization")
+    agent_id = body.agent_id
+    if not agent_id:
         live = agent_gateway.find_user_agent(caller.user_id)
         if live:
             agent_id = live.agent_id
 
     root_path = body.root_path.strip()
-    if agent_id and agent_gateway.is_online(agent_id):
-        auth_res = await agent_gateway.call_tool(
-            agent_id,
-            "authorize_folder",
-            {"folder": root_path},
-            timeout=15.0,
-        )
-        updated_folders = auth_res.get("authorized_folders")
-        if isinstance(updated_folders, list):
-            live_conn = agent_gateway.get_agent(agent_id)
-            if live_conn:
-                live_conn.authorized_folders = updated_folders
-            device = await db.get(LocalAgentDevice, agent_id)
-            if device:
-                device.authorized_folders = updated_folders
-        if auth_res.get("added"):
-            root_path = str(auth_res["added"])
 
     ws = IdeWorkspace(
         user_id=caller.user_id,
@@ -154,14 +153,14 @@ async def delete_workspace(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    ws = await db.scalar(
-        select(IdeWorkspace).where(
-            IdeWorkspace.id == workspace_id,
-            IdeWorkspace.user_id == caller.user_id,
-        )
+    auth = await authorize_mutation(
+        caller,
+        db,
+        workspace_id=workspace_id,
+        check_workspace_agent=True,
     )
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace not found")
+    ws = auth.workspace
+    assert ws is not None
     await db.delete(ws)
     await db.commit()
     return {"status": "deleted", "id": workspace_id}
@@ -212,11 +211,18 @@ async def write_workspace_file(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller.user_id, db)
+    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller, db, require_write=True)
+    tool_args: dict[str, object] = {
+        "root_path": ws.root_path,
+        "path": body.path,
+        "content": body.content,
+    }
+    if body.expected_sha256 is not None:
+        tool_args["expected_sha256"] = body.expected_sha256
     return await agent_gateway.call_tool(
         agent_id,
         "write_file",
-        {"root_path": ws.root_path, "path": body.path, "content": body.content},
+        tool_args,
     )
 
 
@@ -227,7 +233,7 @@ async def search_workspace_code(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller.user_id, db)
+    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller, db, require_write=True)
     return await agent_gateway.call_tool(
         agent_id,
         "search_code",
@@ -282,15 +288,18 @@ async def workspace_git_rollback(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller.user_id, db)
+    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller, db, require_write=True)
+    tool_args: dict[str, object] = {
+        "root_path": ws.root_path,
+        "paths": body.paths,
+        "target_ref": body.target_ref or "HEAD",
+    }
+    if body.confirmation_nonce:
+        tool_args["confirmation_nonce"] = body.confirmation_nonce
     return await agent_gateway.call_tool(
         agent_id,
         "git_rollback",
-        {
-            "root_path": ws.root_path,
-            "paths": body.paths,
-            "target_ref": body.target_ref or "HEAD",
-        },
+        tool_args,
         timeout=30.0,
     )
 
@@ -304,19 +313,23 @@ async def workspace_terminal_exec(
 ) -> dict:
     from hermes.brain.algorithms import assess_operation_risk
 
+    await authorize_mutation(caller, db, workspace_id=workspace_id, check_workspace_agent=True)
     assessment = assess_operation_risk("run_command", {"command": body.command})
     if assessment.blocked:
         raise HTTPException(status_code=403, detail=assessment.block_reason or "Command blocked by security policy")
 
-    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller.user_id, db)
+    ws, agent_id = await resolve_workspace_and_agent(workspace_id, caller, db, require_write=True)
+    tool_args: dict[str, object] = {
+        "root_path": ws.root_path,
+        "command": body.command,
+        "timeout_seconds": body.timeout_seconds,
+        "workspace_id": ws.id,
+    }
+    if body.confirmation_nonce:
+        tool_args["confirmation_nonce"] = body.confirmation_nonce
     return await agent_gateway.call_tool(
         agent_id,
         "run_command",
-        {
-            "root_path": ws.root_path,
-            "command": body.command,
-            "timeout_seconds": body.timeout_seconds,
-            "workspace_id": ws.id,
-        },
+        tool_args,
         timeout=float(body.timeout_seconds) + 10.0,
     )

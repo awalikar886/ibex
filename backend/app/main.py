@@ -26,6 +26,7 @@ from app.routers import (
     ide_auth,
     infrastructure,
     intelligence,
+    mcp,
     models,
     organizations,
     patches,
@@ -39,6 +40,7 @@ from app.routers import (
     ws,
 )
 from app.router_engine.providers import close_http_clients
+from app.services.event_bus import event_bus
 from app.services.indexing_service import recover_stalled_indexing_jobs
 from app.services.run_orchestrator import recover_interrupted_runs
 
@@ -48,6 +50,7 @@ async def lifespan(_app: FastAPI):
     settings = get_settings()
     settings.validate_runtime_security()
     await init_db()
+    await event_bus.start_redis_subscriber()
     recovered = await recover_interrupted_runs()
     if recovered:
         log_event("info", "Recovered interrupted runs on startup", count=len(recovered), run_ids=recovered)
@@ -55,6 +58,7 @@ async def lifespan(_app: FastAPI):
     if idx_recovered:
         log_event("info", "Recovered stalled indexing jobs on startup", count=len(idx_recovered))
     yield
+    await event_bus.stop_redis_subscriber()
     await close_http_clients()
 
 
@@ -100,6 +104,7 @@ def create_app() -> FastAPI:
     app.include_router(workspaces.router)
     app.include_router(providers.router)
     app.include_router(models.router)
+    app.include_router(mcp.router)
     app.include_router(patches.router)
     app.include_router(runs.router)
     app.include_router(approvals.router)

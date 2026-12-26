@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime, timedelta, timezone
 import json
 from typing import Any
@@ -131,18 +132,31 @@ async def publish_control_signal(
         pass
 
 
+MAX_FOLLOWUP_QUEUE_SIZE = 100
+MAX_FOLLOWUP_RUNS = 500
+
+
 async def enqueue_followup_message(run_id: str, content: str) -> None:
     try:
         redis = get_redis()
-        await redis.rpush(f"ibex:run:{run_id}:followups", content)
-        await redis.expire(f"ibex:run:{run_id}:followups", 86_400)
+        key = f"ibex:run:{run_id}:followups"
+        await redis.rpush(key, content)
+        await redis.ltrim(key, -MAX_FOLLOWUP_QUEUE_SIZE, -1)
+        await redis.expire(key, 86_400)
         return
     except Exception:
         pass
-    followups: dict[str, list[str]] = getattr(schedule_hermes_run, "_followups", {})
+    followups: dict[str, deque[str]] = getattr(schedule_hermes_run, "_followups", {})
     if not hasattr(schedule_hermes_run, "_followups"):
         schedule_hermes_run._followups = followups
-    followups.setdefault(run_id, []).append(content)
+    if run_id not in followups and len(followups) >= MAX_FOLLOWUP_RUNS:
+        oldest_key = next(iter(followups))
+        followups.pop(oldest_key, None)
+    q = followups.get(run_id)
+    if q is None:
+        q = deque(maxlen=MAX_FOLLOWUP_QUEUE_SIZE)
+        followups[run_id] = q
+    q.append(content)
 
 
 async def _pop_followups(run_id: str) -> list[str]:
@@ -150,15 +164,17 @@ async def _pop_followups(run_id: str) -> list[str]:
     try:
         redis = get_redis()
         key = f"ibex:run:{run_id}:followups"
-        while True:
+        while len(out) < MAX_FOLLOWUP_QUEUE_SIZE:
             item = await redis.lpop(key)
             if item is None:
                 break
             out.append(str(item))
     except Exception:
         pass
-    mem_q: dict[str, list[str]] = getattr(schedule_hermes_run, "_followups", {})
-    out.extend(mem_q.pop(run_id, []))
+    mem_q: dict[str, deque[str]] = getattr(schedule_hermes_run, "_followups", {})
+    q = mem_q.pop(run_id, None)
+    if q:
+        out.extend(list(q))
     return out
 
 

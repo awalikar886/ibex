@@ -58,9 +58,10 @@ def analyze_change_impact(index: CodebaseIndex, target_files: list[str]) -> Chan
     direct: set[str] = set()
     transitive: set[str] = set()
     visited = set(target_files)
-    queue: deque[tuple[str, int]] = deque((f, 0) for f in target_files)
+    queue: deque[tuple[str, int]] = deque((f, 0) for f in target_files[:1000])
+    max_bfs_visits = 10_000
 
-    while queue:
+    while queue and len(visited) < max_bfs_visits:
         cur, depth = queue.popleft()
         if depth >= 3:
             continue

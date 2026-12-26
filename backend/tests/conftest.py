@@ -18,6 +18,16 @@ for p in (str(BACKEND_ROOT), str(HERMES_ROOT)):
 
 from app.config import get_settings  # noqa: E402
 from app.db import init_db, reset_db_engine  # noqa: E402
+
+_boot_settings = get_settings()
+if len(_boot_settings.backend_auth_secret.strip()) < 32 or _boot_settings.backend_auth_secret.strip().lower() in {
+    "dev-shared-hmac-secret-change-in-production",
+    "change-me-shared-hmac-secret-min-32-chars",
+}:
+    _boot_settings.backend_auth_secret = "test-secret-key-for-hmac-32-chars"
+if "hermes_dev_password" in _boot_settings.database_url.lower():
+    _boot_settings.database_url = "sqlite+aiosqlite:///./test_boot.db"
+
 from app.main import create_app  # noqa: E402
 from app.redis_client import set_redis_client  # noqa: E402
 

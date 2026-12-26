@@ -16,6 +16,7 @@ from app.services.provider_service import (
     today_key,
     verify_provider_connection,
 )
+from app.services.tenancy import authorize_mutation
 
 router = APIRouter(prefix="/ide/providers", tags=["providers"])
 
@@ -86,6 +87,7 @@ async def upsert_provider(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> ProviderOut:
+    await authorize_mutation(caller, db)
     spec = PROVIDERS.get(body.provider_id)
     if not spec:
         raise HTTPException(status_code=400, detail="Unsupported provider")
@@ -157,6 +159,7 @@ async def delete_provider(
     caller: AuthenticatedCaller = Depends(require_caller),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
+    await authorize_mutation(caller, db)
     cfg = await db.scalar(
         select(ProviderConfig).where(
             ProviderConfig.user_id == caller.user_id,
