@@ -19,6 +19,15 @@ vi.mock("@/lib/auth-client", () => ({
 
 describe("IdeWorkbench", () => {
   beforeEach(() => {
+    class MockWebSocket {
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      close() {}
+      send() {}
+    }
+    vi.stubGlobal("WebSocket", MockWebSocket);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {

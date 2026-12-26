@@ -178,6 +178,8 @@ export function IdeWorkbench({
           setApprovals([]);
         }
       }
+    } catch {
+      // Ignore transient network errors when workspace data cannot load yet
     } finally {
       setLoadingFiles(false);
       setLoadingDiff(false);
@@ -191,19 +193,23 @@ export function IdeWorkbench({
   }, [activeWsId, loadWorkspaceData]);
 
   const loadRunTimeline = useCallback(async (runId: string) => {
-    const res = await fetch(`/api/ide/runs/${runId}/timeline`, { cache: "no-store" });
-    if (!res.ok) return;
-    const data = (await res.json()) as {
-      run: AgentRunInfo;
-      messages: RunMessageItem[];
-      tools: ToolActivityItem[];
-      approvals: ApprovalItem[];
-    };
-    setActiveRun(data.run);
-    setPlan(data.run.plan_json ?? []);
-    setMessages(data.messages ?? []);
-    setTools(data.tools ?? []);
-    setApprovals(data.approvals ?? []);
+    try {
+      const res = await fetch(`/api/ide/runs/${runId}/timeline`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        run: AgentRunInfo;
+        messages: RunMessageItem[];
+        tools: ToolActivityItem[];
+        approvals: ApprovalItem[];
+      };
+      setActiveRun(data.run);
+      setPlan(data.run.plan_json ?? []);
+      setMessages(data.messages ?? []);
+      setTools(data.tools ?? []);
+      setApprovals(data.approvals ?? []);
+    } catch {
+      // Ignore network errors during unmount or reconnect
+    }
   }, []);
 
   useEffect(() => {

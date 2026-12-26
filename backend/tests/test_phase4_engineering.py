@@ -104,7 +104,7 @@ def _make_sample_repo(root: Path) -> CodebaseIndex:
         encoding="utf-8",
     )
     (root / "requirements.txt").write_text(
-        "fastapi==0.100.0\nfastapi==0.115.0\nuvicorn\n",
+        "fastapi==0.100.0\nfastapi==0.115.0\nuvicorn\nrequests==2.32.3\n",
         encoding="utf-8",
     )
     (root / "package.json").write_text(

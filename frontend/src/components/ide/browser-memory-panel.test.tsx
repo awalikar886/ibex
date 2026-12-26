@@ -50,15 +50,19 @@ describe("Milestone 6.1 BrowserAndMemoryPanel Cognitive Memory Explorer", () => 
     });
 
     await user.click(screen.getByRole("button", { name: "Verify" }));
-    await user.click(screen.getByRole("button", { name: "Consolidate" }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/ide/memory/m-hyp",
+        expect.objectContaining({ method: "PATCH" }),
+      );
+    });
 
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/ide/memory/m-hyp",
-      expect.objectContaining({ method: "PATCH" }),
-    );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/ide/workspaces/ws-1/memory/consolidate",
-      expect.objectContaining({ method: "POST" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Consolidate" }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/ide/workspaces/ws-1/memory/consolidate",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
   });
 });

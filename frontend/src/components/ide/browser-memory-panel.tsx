@@ -51,16 +51,20 @@ export function BrowserAndMemoryPanel({ workspaceId }: { workspaceId: string | n
 
   const loadMemories = useCallback(async () => {
     if (!workspaceId) return;
-    const params = new URLSearchParams();
-    if (layerFilter !== "all") params.set("layer", layerFilter);
-    if (memQuery.trim()) params.set("q", memQuery.trim());
-    if (verifiedOnly) params.set("verified_only", "true");
-    const qs = params.toString();
-    const res = await fetch(`/api/ide/workspaces/${workspaceId}/memory${qs ? `?${qs}` : ""}`, {
-      cache: "no-store",
-    });
-    if (res.ok) {
-      setMemories((await res.json()) as MemoryItemInfo[]);
+    try {
+      const params = new URLSearchParams();
+      if (layerFilter !== "all") params.set("layer", layerFilter);
+      if (memQuery.trim()) params.set("q", memQuery.trim());
+      if (verifiedOnly) params.set("verified_only", "true");
+      const qs = params.toString();
+      const res = await fetch(`/api/ide/workspaces/${workspaceId}/memory${qs ? `?${qs}` : ""}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        setMemories((await res.json()) as MemoryItemInfo[]);
+      }
+    } catch {
+      // Ignore network/abort errors during unmount
     }
   }, [workspaceId, layerFilter, memQuery, verifiedOnly]);
 
@@ -94,55 +98,71 @@ export function BrowserAndMemoryPanel({ workspaceId }: { workspaceId: string | n
 
   const handleAddMemory = async () => {
     if (!workspaceId || !memTitle.trim() || !memContent.trim()) return;
-    const res = await fetch(`/api/ide/workspaces/${workspaceId}/memory`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tier: "project",
-        memory_layer: memLayer,
-        category: memCategory,
-        title: memTitle.trim(),
-        content: memContent.trim(),
-        verified_fact: true,
-        provenance: "user",
-      }),
-    });
-    if (res.ok) {
-      setMemTitle("");
-      setMemContent("");
-      toast.success("Saved verified project memory");
-      await loadMemories();
+    try {
+      const res = await fetch(`/api/ide/workspaces/${workspaceId}/memory`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "project",
+          memory_layer: memLayer,
+          category: memCategory,
+          title: memTitle.trim(),
+          content: memContent.trim(),
+          verified_fact: true,
+          provenance: "user",
+        }),
+      });
+      if (res.ok) {
+        setMemTitle("");
+        setMemContent("");
+        toast.success("Saved verified project memory");
+        await loadMemories();
+      }
+    } catch {
+      toast.error("Failed to save project memory");
     }
   };
 
   const handleVerifyOrCorrect = async (m: MemoryItemInfo) => {
-    const res = await fetch(`/api/ide/memory/${m.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: m.title, content: m.content, verified_fact: true }),
-    });
-    if (res.ok) {
-      toast.success("Marked memory as verified fact");
-      await loadMemories();
+    try {
+      const res = await fetch(`/api/ide/memory/${m.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: m.title, content: m.content, verified_fact: true }),
+      });
+      if (res.ok) {
+        toast.success("Marked memory as verified fact");
+        await loadMemories();
+      }
+    } catch {
+      toast.error("Failed to verify memory");
     }
   };
 
   const handleConsolidate = async () => {
     if (!workspaceId) return;
-    const res = await fetch(`/api/ide/workspaces/${workspaceId}/memory/consolidate`, {
-      method: "POST",
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { merged_duplicates: number };
-      toast.success(`Consolidated memory (${data.merged_duplicates} duplicates merged)`);
-      await loadMemories();
+    try {
+      const res = await fetch(`/api/ide/workspaces/${workspaceId}/memory/consolidate`, {
+        method: "POST",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { merged_duplicates: number };
+        toast.success(`Consolidated memory (${data.merged_duplicates} duplicates merged)`);
+        await loadMemories();
+      }
+    } catch {
+      toast.error("Failed to consolidate memory");
     }
   };
 
   const handleDeleteMemory = async (id: string) => {
-    const res = await fetch(`/api/ide/memory/${id}`, { method: "DELETE" });
-    if (res.ok) {
-      setMemories((prev) => prev.filter((m) => m.id !== id));
+    try {
+      const res = await fetch(`/api/ide/memory/${id}`, { method: "DELETE" });
+      if (res.ok) {
+        setMemories((prev) => prev.filter((m) => m.id !== id));
+      }
+    } catch {
+      toast.error("Failed to delete memory");
     }
   };
 

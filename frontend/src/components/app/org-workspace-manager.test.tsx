@@ -51,9 +51,12 @@ describe("Milestone 9.1 OrgWorkspaceManager", () => {
     await user.type(screen.getByPlaceholderText("New organization name..."), "Beta Labs");
     await user.click(screen.getByRole("button", { name: /Create Organization/i }));
 
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/ide/organizations",
-      expect.objectContaining({ method: "POST" }),
-    );
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/ide/organizations",
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(screen.getByDisplayValue("")).toBeInTheDocument();
+    });
   });
 });

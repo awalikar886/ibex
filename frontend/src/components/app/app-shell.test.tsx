@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppShell } from "./app-shell";
@@ -26,6 +26,10 @@ describe("AppShell", () => {
       "fetch",
       vi.fn(async () => Response.json([])),
     );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("renders Hermes IDE navigation and command palette", async () => {

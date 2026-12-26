@@ -22,13 +22,24 @@ def _is_safe_local_url(url: str) -> tuple[bool, str | None]:
 
 
 _PLAYWRIGHT_RUNNER_JS = r"""
-const { chromium } = (() => {
+let chromium;
+try {
+  ({ chromium } = require("playwright"));
+} catch {
   try {
-    return require("playwright");
-  } catch {
-    return require("@playwright/test");
+    ({ chromium } = require("@playwright/test"));
+  } catch (loadErr) {
+    console.log(JSON.stringify({
+      passed: false,
+      error_kind: "missing_playwright_package",
+      error: `Playwright Node package ('playwright' or '@playwright/test') is not installed: ${String(loadErr && loadErr.message ? loadErr.message : loadErr)}`,
+      console_errors: [],
+      failed_requests: [],
+      route_results: [],
+    }));
+    process.exit(0);
   }
-})();
+}
 
 (async () => {
   const input = JSON.parse(process.argv[1]);
@@ -42,7 +53,24 @@ const { chromium } = (() => {
   const routeResults = [];
   let screenshotBase64 = null;
 
-  const browser = await chromium.launch({ headless: true });
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (launchErr) {
+    const msg = String(launchErr && launchErr.message ? launchErr.message : launchErr);
+    const missingBinary = /Executable doesn't exist/i.test(msg);
+    console.log(JSON.stringify({
+      passed: false,
+      error_kind: missingBinary ? "missing_browser_binary" : "browser_launch_failed",
+      error: missingBinary
+        ? `Playwright Chromium browser binary is missing (Executable doesn't exist). Run 'pnpm --dir frontend exec playwright install chromium'. Details: ${msg}`
+        : `Failed to launch Chromium browser: ${msg}`,
+      console_errors: [],
+      failed_requests: [],
+      route_results: [],
+    }));
+    process.exit(0);
+  }
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
@@ -167,6 +195,19 @@ async def run_browser_verification(
         }
 
     node_modules = _resolve_playwright_node_path()
+    if node_modules is None and not os.environ.get("NODE_PATH"):
+        return {
+            "passed": False,
+            "error_kind": "missing_playwright_package",
+            "error": (
+                "Playwright Node package ('playwright' or '@playwright/test') is not installed "
+                "in frontend/node_modules and FOX_PLAYWRIGHT_NODE_PATH/NODE_PATH is unset. "
+                "Run 'pnpm --dir frontend install --frozen-lockfile'."
+            ),
+            "console_errors": [],
+            "failed_requests": [],
+            "route_results": [],
+        }
     payload = json.dumps(
         {
             "url": url,
@@ -206,9 +247,17 @@ async def run_browser_verification(
     stdout = stdout_b.decode("utf-8", errors="replace").strip()
     stderr = stderr_b.decode("utf-8", errors="replace").strip()
     if proc.returncode != 0:
+        err_text = stderr or stdout or f"Playwright exited with code {proc.returncode}"
+        if "Cannot find module" in err_text or "ERR_MODULE_NOT_FOUND" in err_text:
+            err_kind = "missing_playwright_package"
+        elif "Executable doesn't exist" in err_text:
+            err_kind = "missing_browser_binary"
+        else:
+            err_kind = "playwright_execution_error"
         return {
             "passed": False,
-            "error": stderr or stdout or f"Playwright exited with code {proc.returncode}",
+            "error_kind": err_kind,
+            "error": err_text,
             "console_errors": [stderr] if stderr else [],
             "failed_requests": [],
             "route_results": [],

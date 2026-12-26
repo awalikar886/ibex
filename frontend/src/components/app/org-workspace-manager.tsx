@@ -41,11 +41,15 @@ export function OrgWorkspaceManager() {
   const [inviteRole, setInviteRole] = useState("developer");
 
   const loadOrgs = useCallback(async () => {
-    const res = await fetch("/api/ide/organizations", { cache: "no-store" });
-    if (res.ok) {
-      const list = (await res.json()) as OrganizationInfo[];
-      setOrgs(list);
-      setSelectedOrgId((prev) => prev ?? list[0]?.id ?? null);
+    try {
+      const res = await fetch("/api/ide/organizations", { cache: "no-store" });
+      if (res.ok) {
+        const list = (await res.json()) as OrganizationInfo[];
+        setOrgs(list);
+        setSelectedOrgId((prev) => prev ?? list[0]?.id ?? null);
+      }
+    } catch {
+      // Ignore network/abort errors during unmount or offline transitions
     }
   }, []);
 
@@ -55,12 +59,16 @@ export function OrgWorkspaceManager() {
       setTeams([]);
       return;
     }
-    const [mRes, tRes] = await Promise.all([
-      fetch(`/api/ide/organizations/${orgId}/members`, { cache: "no-store" }),
-      fetch(`/api/ide/organizations/${orgId}/teams`, { cache: "no-store" }),
-    ]);
-    if (mRes.ok) setMembers((await mRes.json()) as OrgMemberInfo[]);
-    if (tRes.ok) setTeams((await tRes.json()) as TeamInfo[]);
+    try {
+      const [mRes, tRes] = await Promise.all([
+        fetch(`/api/ide/organizations/${orgId}/members`, { cache: "no-store" }),
+        fetch(`/api/ide/organizations/${orgId}/teams`, { cache: "no-store" }),
+      ]);
+      if (mRes.ok) setMembers((await mRes.json()) as OrgMemberInfo[]);
+      if (tRes.ok) setTeams((await tRes.json()) as TeamInfo[]);
+    } catch {
+      // Ignore network/abort errors during unmount or offline transitions
+    }
   }, []);
 
   useEffect(() => {
@@ -73,58 +81,74 @@ export function OrgWorkspaceManager() {
 
   const handleCreateOrg = async () => {
     if (!orgName.trim()) return;
-    const res = await fetch("/api/ide/organizations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: orgName.trim() }),
-    });
-    if (res.ok) {
-      const created = (await res.json()) as OrganizationInfo;
-      setOrgName("");
-      setSelectedOrgId(created.id);
-      toast.success(`Created organization ${created.name}`);
-      await loadOrgs();
-    } else {
+    try {
+      const res = await fetch("/api/ide/organizations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: orgName.trim() }),
+      });
+      if (res.ok) {
+        const created = (await res.json()) as OrganizationInfo;
+        setOrgName("");
+        setSelectedOrgId(created.id);
+        toast.success(`Created organization ${created.name}`);
+        await loadOrgs();
+      } else {
+        toast.error("Failed to create organization");
+      }
+    } catch {
       toast.error("Failed to create organization");
     }
   };
 
   const handleCreateTeam = async () => {
     if (!selectedOrgId || !teamName.trim()) return;
-    const res = await fetch(`/api/ide/organizations/${selectedOrgId}/teams`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: teamName.trim() }),
-    });
-    if (res.ok) {
-      setTeamName("");
-      toast.success("Created team");
-      await loadOrgDetails(selectedOrgId);
+    try {
+      const res = await fetch(`/api/ide/organizations/${selectedOrgId}/teams`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: teamName.trim() }),
+      });
+      if (res.ok) {
+        setTeamName("");
+        toast.success("Created team");
+        await loadOrgDetails(selectedOrgId);
+      }
+    } catch {
+      toast.error("Failed to create team");
     }
   };
 
   const handleAddMember = async () => {
     if (!selectedOrgId || !inviteUserId.trim()) return;
-    const res = await fetch(`/api/ide/organizations/${selectedOrgId}/members`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_id: inviteUserId.trim(), role: inviteRole }),
-    });
-    if (res.ok) {
-      setInviteUserId("");
-      toast.success("Added organization member");
-      await loadOrgDetails(selectedOrgId);
+    try {
+      const res = await fetch(`/api/ide/organizations/${selectedOrgId}/members`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: inviteUserId.trim(), role: inviteRole }),
+      });
+      if (res.ok) {
+        setInviteUserId("");
+        toast.success("Added organization member");
+        await loadOrgDetails(selectedOrgId);
+      }
+    } catch {
+      toast.error("Failed to add organization member");
     }
   };
 
   const handleMigratePersonal = async () => {
     if (!selectedOrgId) return;
-    const res = await fetch(`/api/ide/organizations/${selectedOrgId}/migrate-workspaces`, {
-      method: "POST",
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { migrated_workspaces: number };
-      toast.success(`Attached ${data.migrated_workspaces} personal workspace(s) to organization`);
+    try {
+      const res = await fetch(`/api/ide/organizations/${selectedOrgId}/migrate-workspaces`, {
+        method: "POST",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { migrated_workspaces: number };
+        toast.success(`Attached ${data.migrated_workspaces} personal workspace(s) to organization`);
+      }
+    } catch {
+      toast.error("Failed to attach personal workspaces");
     }
   };
 

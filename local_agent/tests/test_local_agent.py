@@ -155,3 +155,36 @@ async def test_all_local_agent_file_search_shell_and_git_tools(tmp_path: Path):
     extra_dir.mkdir()
     auth_res = await client.dispatch_tool("authorize_folder", {"folder": str(extra_dir)})
     assert str(extra_dir.resolve()) in auth_res["authorized_folders"]
+
+
+@pytest.mark.asyncio
+async def test_web_tester_distinguishes_missing_playwright_and_missing_browser(monkeypatch, tmp_path: Path):
+    from agent.tools import web_tester
+
+    # Case 1: Missing Playwright Node package (no frontend/node_modules or FOX_PLAYWRIGHT_NODE_PATH)
+    monkeypatch.delenv("FOX_PLAYWRIGHT_NODE_PATH", raising=False)
+    monkeypatch.delenv("NODE_PATH", raising=False)
+    monkeypatch.setattr(web_tester, "_resolve_playwright_node_path", lambda: None)
+
+    missing_pkg = await web_tester.run_browser_verification(url="http://127.0.0.1:3107")
+    assert missing_pkg["passed"] is False
+    assert missing_pkg["error_kind"] == "missing_playwright_package"
+    assert "playwright" in missing_pkg["error"].lower()
+
+    # Case 2: Playwright package exists, but Chromium binary is missing
+    fake_nm = tmp_path / "node_modules"
+    fake_pw = fake_nm / "playwright"
+    fake_pw.mkdir(parents=True)
+    (tmp_path / "package.json").write_text('{"name":"test-ws","private":true}', encoding="utf-8")
+    (fake_pw / "package.json").write_text('{"name":"playwright","main":"index.js"}', encoding="utf-8")
+    (fake_pw / "index.js").write_text(
+        'module.exports = { chromium: { async launch() { throw new Error("browserType.launch: Executable doesn\'t exist at /tmp/chromium"); } } };',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(web_tester, "_resolve_playwright_node_path", lambda: str(fake_nm))
+
+    missing_bin = await web_tester.run_browser_verification(url="http://127.0.0.1:3107")
+    assert missing_bin["passed"] is False
+    assert missing_bin["error_kind"] == "missing_browser_binary"
+    assert "Executable doesn't exist" in missing_bin["error"]
+    assert missing_pkg["error_kind"] != missing_bin["error_kind"]

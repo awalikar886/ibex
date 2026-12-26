@@ -77,7 +77,17 @@ export function useHermesStream({
       disposed = true;
       setConnected(false);
       if (retryTimer) clearTimeout(retryTimer);
-      ws?.close();
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        try {
+          ws.close();
+        } catch {
+          // Ignore close errors if connection was not established yet
+        }
+      }
     };
   }, [channelPath, enabled]);
 

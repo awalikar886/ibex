@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -505,6 +506,21 @@ def generate_tests_for_file(
     )
 
 
+def _read_declared_requirements(workspace_root: Path) -> list[str]:
+    req_path = workspace_root / "requirements.txt"
+    if not req_path.is_file():
+        return []
+    pkgs: list[str] = []
+    for raw in req_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith(("-", "git+")):
+            continue
+        m = re.match(r"^([A-Za-z0-9_.-]+)", line)
+        if m:
+            pkgs.append(m.group(1))
+    return sorted(set(pkgs))
+
+
 def execute_pytest_suite(
     workspace_root: Path | str,
     target_paths: list[str] | None = None,
@@ -513,23 +529,40 @@ def execute_pytest_suite(
     timeout_seconds: int = 120,
 ) -> TestExecutionMetrics:
     """Executes real pytest runs in the workspace and parses genuine pass/fail/skip counts."""
+    ws_root = Path(workspace_root)
     py = python_executable or sys.executable
     cmd = [py, "-m", "pytest", "-v", "--tb=short"]
     if target_paths:
         cmd.extend(target_paths)
 
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{ws_root}{os.pathsep}{existing_pp}" if existing_pp else str(ws_root)
+
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(
             cmd,
-            cwd=str(workspace_root),
+            cwd=str(ws_root),
+            env=env,
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
             check=False,
         )
         duration_ms = (time.perf_counter() - t0) * 1000.0
-        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        stdout_txt = proc.stdout or ""
+        stderr_txt = proc.stderr or ""
+        combined = stdout_txt + "\n" + stderr_txt
+        missing_m = re.search(r"No module named ['\"]([^'\"]+)['\"]", combined)
+        if proc.returncode != 0 and missing_m:
+            declared = _read_declared_requirements(ws_root)
+            missing_mod = missing_m.group(1)
+            hint = (
+                f"\n[testing_engine] Missing Python module '{missing_mod}' in test interpreter {py}."
+                + (f" Declared workspace requirements: {', '.join(declared)}." if declared else "")
+            )
+            stderr_txt = (stderr_txt + hint).strip()
         passed_m = re.search(r"(\d+)\s+passed", combined)
         failed_m = re.search(r"(\d+)\s+failed", combined)
         skipped_m = re.search(r"(\d+)\s+skipped", combined)
@@ -540,8 +573,8 @@ def execute_pytest_suite(
             failed=int(failed_m.group(1)) if failed_m else 0,
             skipped=int(skipped_m.group(1)) if skipped_m else 0,
             duration_ms=duration_ms,
-            stdout=proc.stdout or "",
-            stderr=proc.stderr or "",
+            stdout=stdout_txt,
+            stderr=stderr_txt,
             executed=True,
         )
     except subprocess.TimeoutExpired as exc:

@@ -1,5 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PerformanceDashboard } from "./performance-dashboard";
 
@@ -100,6 +100,10 @@ describe("PerformanceDashboard", () => {
         return new Response(JSON.stringify({ recorded: true }), { status: 200 });
       }),
     );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("renders latency KPIs, provider health, benchmarks, and task timeline", async () => {

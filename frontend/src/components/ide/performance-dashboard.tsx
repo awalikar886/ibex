@@ -136,11 +136,15 @@ export function PerformanceDashboard() {
       setRunDetail(null);
       return;
     }
-    const res = await fetch(`/api/ide/performance/runs/${encodeURIComponent(runId)}`, {
-      cache: "no-store",
-    });
-    if (res.ok) {
-      setRunDetail((await res.json()) as RunTimelineDetail);
+    try {
+      const res = await fetch(`/api/ide/performance/runs/${encodeURIComponent(runId)}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        setRunDetail((await res.json()) as RunTimelineDetail);
+      }
+    } catch {
+      // Ignore transient fetch errors during unmount
     }
   }, []);
 

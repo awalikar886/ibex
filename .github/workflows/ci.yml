@@ -22,6 +22,21 @@ jobs:
             hermes/pyproject.toml
             local_agent/pyproject.toml
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.27.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install Playwright & Chromium for browser verification
+        run: |
+          pnpm --dir frontend install --frozen-lockfile --ignore-scripts
+          pnpm --dir frontend exec playwright install chromium --with-deps
+
       - name: Install Python packages
         run: |
           python -m pip install --upgrade pip
@@ -77,7 +92,7 @@ jobs:
         run: pnpm lint
 
       - name: Run Vitest unit & component tests
-        run: pnpm test --reporter=junit --outputFile=junit-frontend.xml
+        run: pnpm test --reporter=default --reporter=junit --outputFile=junit-frontend.xml
 
       - name: Verify production build (Turbopack)
         env:
